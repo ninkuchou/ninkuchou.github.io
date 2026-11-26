@@ -12748,6 +12748,7 @@ function getContractBillingIncluded(siteId, month){
     if(code === "too_many_passkeys") return "登録できるパスキーの上限に達しています。";
     if(code === "webauthn_challenge_expired") return "認証の有効時間が切れました。もう一度お試しください。";
     if(code === "webauthn_verification_failed") return "パスキーを確認できませんでした。もう一度お試しください。";
+    if(/captcha|captcha_token|turnstile/i.test(code + " " + message)) return "セキュリティ認証の確認に失敗しました。認証を再読み込みして、もう一度お試しください。";
     if(message.toLowerCase().includes("cancel")) return "パスキー認証をキャンセルしました。";
     return message || "パスキーを利用できませんでした。";
   }
@@ -12852,12 +12853,23 @@ function getContractBillingIncluded(siteId, month){
       return;
     }
 
+    // SupabaseのCAPTCHA保護が有効な場合、パスキー認証にも
+    // Turnstileで取得したトークンを一緒に送る必要がある。
+    const captchaToken = await getCaptchaToken(message);
+    if(!captchaToken){
+      message.textContent = captchaState === "error"
+        ? "セキュリティ認証に接続できません。認証を再読み込みしてください。"
+        : "セキュリティ認証が完了するまでお待ちください。";
+      message.className = "auth-message error";
+      return;
+    }
+
     btn.disabled = true;
     message.textContent = "パスキーを確認しています…";
     message.className = "auth-message";
 
     try{
-      const {data, error} = await supabaseClient.auth.signInWithPasskey();
+      const {data, error} = await supabaseClient.auth.signInWithPasskey({options:{captchaToken}});
       if(error) throw error;
 
       let session = data?.session || null;
