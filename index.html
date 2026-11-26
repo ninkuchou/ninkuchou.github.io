@@ -4500,7 +4500,7 @@
 
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+  <script id="turnstileApiScript" src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
 </head>
 <body>
 
@@ -5365,6 +5365,11 @@
   let captchaBusy = false;
   let captchaLoadTimeout = null;
   let captchaCheckTimer = null;
+  let captchaStartAt = 0;
+  let captchaLastScriptTry = Date.now();
+  let captchaAutoRetries = 0;
+  const CAPTCHA_SLOW_MS = 15000;
+  const CAPTCHA_TIMEOUT_MS = 90000;
 
   function captchaPanelVisible(){
     return $("normalAuthBox")?.style.display !== "none" && $("authOverlay")?.style.display !== "none";
@@ -5378,7 +5383,8 @@
     const ready = captchaState === "ready" && !!turnstileToken;
     if(status){
       status.textContent = ready ? "セキュリティ認証が完了しました" :
-        captchaState === "error" ? "通信環境を確認して、もう一度お試しください" :
+        captchaState === "error" ? "認証サーバーに接続できません。再読み込みするか、登録済みのパスキーでログインしてください。" :
+        captchaState === "slow" ? "低速回線で認証を読み込み中です。しばらくお待ちください…" :
         "セキュリティ認証中です…";
       status.className = "auth-captcha-status " + (ready ? "ready" : captchaState === "error" ? "error" : "loading");
     }
@@ -5390,11 +5396,16 @@
   function setCaptchaState(state){
     captchaState = state;
     if(captchaLoadTimeout){ clearTimeout(captchaLoadTimeout); captchaLoadTimeout = null; }
-    if(state === "loading"){
+    if(state === "loading" || state === "slow"){
+      // 低速通信での待ち時間を確保。15秒経っても即エラーにはしない。
       captchaLoadTimeout = setTimeout(()=>{
-        if(captchaState !== "loading") return;
-        setCaptchaState("error");
-      }, 15000);
+        if(captchaState !== "loading" && captchaState !== "slow") return;
+        if(captchaStartAt && Date.now() - captchaStartAt >= CAPTCHA_TIMEOUT_MS){
+          setCaptchaState("error");
+          return;
+        }
+        setCaptchaState("slow");
+      }, state === "loading" ? CAPTCHA_SLOW_MS : 10000);
     }
     updateCaptchaUi();
   }
@@ -5418,11 +5429,19 @@
         },
         "timeout-callback"(){
           turnstileToken = "";
-          setCaptchaState("error");
+          if(captchaAutoRetries < 2) {
+            captchaAutoRetries++;
+            setTimeout(()=>retryCaptcha(true), 2500);
+            setCaptchaState("slow");
+          } else setCaptchaState("error");
         },
         "error-callback"(){
           turnstileToken = "";
-          setCaptchaState("error");
+          if(captchaAutoRetries < 2) {
+            captchaAutoRetries++;
+            setTimeout(()=>retryCaptcha(true), 2500);
+            setCaptchaState("slow");
+          } else setCaptchaState("error");
         }
       });
       return true;
@@ -5433,21 +5452,49 @@
     }
   }
 
+  function requestTurnstileScript(){
+    if(window.turnstile?.render) return;
+    const now = Date.now();
+    // 認証スクリプトを何重にもダウンロードしない。キャッシュも利用する。
+    if(now - captchaLastScriptTry < 18000) return;
+    captchaLastScriptTry = now;
+    document.getElementById("turnstileApiScript")?.remove();
+    const script = document.createElement("script");
+    script.id = "turnstileApiScript";
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.async = true;
+    script.defer = true;
+    script.onload = ()=>ensureTurnstileRendered();
+    script.onerror = ()=>{
+      // 再試行はチェックタイマー側に任せ、短時間で失敗扱いしない。
+      if(captchaState === "loading") setCaptchaState("slow");
+    };
+    document.head.appendChild(script);
+  }
+
   function startCaptchaCheck(){
     if(captchaCheckTimer) clearInterval(captchaCheckTimer);
+    captchaStartAt = Date.now();
     setCaptchaState("loading");
+    requestTurnstileScript();
     ensureTurnstileRendered();
     captchaCheckTimer = setInterval(()=>{
-      if(captchaState !== "loading"){
+      if(captchaState === "ready" || captchaState === "error"){
         clearInterval(captchaCheckTimer);
         captchaCheckTimer = null;
         return;
       }
+      if(Date.now() - captchaStartAt >= CAPTCHA_TIMEOUT_MS){
+        setCaptchaState("error");
+        return;
+      }
+      requestTurnstileScript();
       ensureTurnstileRendered();
-    }, 500);
+    }, 1000);
   }
 
-  function retryCaptcha(){
+  function retryCaptcha(automatic = false){
+    if(!automatic) captchaAutoRetries = 0;
     turnstileToken = "";
     const container = $("authTurnstile");
     if(turnstileWidgetId !== null && window.turnstile?.remove){
@@ -5460,16 +5507,9 @@
       message.textContent = "";
       message.className = "auth-message";
     }
-    // APIの取得に失敗したケースでは、スクリプト自体を再取得する。
-    if(!window.turnstile || typeof window.turnstile.render !== "function"){
-      const old = document.getElementById("turnstileApiScript");
-      if(old) old.remove();
-      const script = document.createElement("script");
-      script.id = "turnstileApiScript";
-      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&retry=" + Date.now();
-      script.async = true;
-      script.defer = true;
-      document.head.appendChild(script);
+    // 読み込みに失敗した場合は、キャッシュが効く同じURLで再取得する。
+    if(!window.turnstile?.render){
+      captchaLastScriptTry = 0;
     }
     startCaptchaCheck();
   }
@@ -13052,7 +13092,11 @@ function getContractBillingIncluded(siteId, month){
   async function initSupabaseAuth(){
     setAuthMode("login");
     showAuthPanel("normal");
-    $("authCaptchaRetry")?.addEventListener("click", retryCaptcha);
+    $("authCaptchaRetry")?.addEventListener("click", ()=>retryCaptcha(false));
+    // 電波が戻った際はユーザー操作なしで認証を再試行。
+    window.addEventListener("online", ()=>{
+      if(captchaPanelVisible() && captchaState !== "ready" && !captchaBusy) retryCaptcha(false);
+    });
     startCaptchaCheck();
 
     if($("passkeyLoginBtn") && !window.PublicKeyCredential){
