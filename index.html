@@ -12868,13 +12868,31 @@ function getContractBillingIncluded(siteId, month){
       message.className = "auth-message error";
       return;
     }
+    // SupabaseのCAPTCHA保護は、パスキー認証にも有効。
+    // Turnstileが「成功」と表示されても、トークンを認証APIへ渡さないと
+    // `captcha protection: request disallowed (no captcha_token found)` になる。
+    if(captchaBusy){
+      message.textContent = "認証処理中です。完了後にもう一度お試しください。";
+      message.className = "auth-message error";
+      return;
+    }
+    const captchaToken = await getCaptchaToken(message);
+    if(!captchaToken){
+      showCaptchaStatus("セキュリティ認証を確認してからパスキーでログインしてください。", "error");
+      const retry = $("captchaRetryBtn");
+      if(retry) retry.style.display = "block";
+      return;
+    }
 
+    captchaBusy = true;
     btn.disabled = true;
+    updateCaptchaActions();
     message.textContent = "パスキーを確認しています…";
     message.className = "auth-message";
-
+    let signedIn = false;
     try{
-      const {data, error} = await supabaseClient.auth.signInWithPasskey();
+      // パスキー開始リクエストにTurnstileトークンを明示的に渡す。
+      const {data, error} = await supabaseClient.auth.signInWithPasskey({captchaToken});
       if(error) throw error;
 
       let session = data?.session || null;
@@ -12884,14 +12902,19 @@ function getContractBillingIncluded(siteId, month){
         session = result.data.session;
       }
       if(!session) throw new Error("ログインセッションを取得できませんでした。");
-
+      signedIn = true;
       await bootstrapCloudForSession(session);
     }catch(err){
       console.error("passkey sign-in error", err);
-      message.textContent = passkeyFriendlyError(err);
+      message.textContent = /captcha|turnstile|captcha_token/i.test(String(err?.message || ""))
+        ? authFriendlyError(err, "セキュリティ認証をやり直してください。")
+        : passkeyFriendlyError(err);
       message.className = "auth-message error";
     }finally{
+      captchaBusy = false;
       btn.disabled = false;
+      // 使用したCAPTCHAトークンは使い回さず再取得する。
+      if(!signedIn) retryCaptcha();
     }
   }
 
