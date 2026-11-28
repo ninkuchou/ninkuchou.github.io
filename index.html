@@ -5343,19 +5343,50 @@
   const KEY = "jinkou_app_v3";
   const SUPABASE_URL = "https://mwciytoyxgznczcqjgxs.supabase.co";
   const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_pDUx_9hTHGM6hGyAWq9k2w_TljCPogw";
+  // パスキー認証APIは、SDKのバージョンによってCAPTCHAオプションの
+  // 扱いが異なるため、パスキー認証のHTTPリクエストにもトークンを補う。
+  // Turnstile検証そのものはSupabase側で行う。保護を回避する処理ではない。
+  let passkeyCaptchaForRequest = "";
+  const authCaptchaFetch = async (input, init) => {
+    const nativeFetch = window.fetch.bind(window);
+    if(!passkeyCaptchaForRequest) return nativeFetch(input, init);
+    try{
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      const isPasskeyAuth = url.origin === new URL(SUPABASE_URL).origin
+        && url.pathname.startsWith('/auth/v1/')
+        && /passkey|webauthn/i.test(url.pathname)
+        && !/register|enroll|delete|list/i.test(url.pathname);
+      if(!isPasskeyAuth || request.method !== 'POST') return nativeFetch(input, init);
+      const bodyText = await request.clone().text();
+      let body;
+      try{ body = bodyText ? JSON.parse(bodyText) : {}; }
+      catch(_err){ return nativeFetch(input, init); }
+      if(!body || typeof body !== 'object' || Array.isArray(body)) return nativeFetch(input, init);
+      // GoTrueが利用するcaptcha_tokenをリクエスト本体へ明示する。
+      if(!body.captcha_token) body.captcha_token = passkeyCaptchaForRequest;
+      const headers = new Headers(request.headers);
+      headers.set('content-type', 'application/json');
+      const patched = new Request(request, {headers, body:JSON.stringify(body)});
+      return nativeFetch(patched);
+    }catch(err){
+      console.warn('passkey CAPTCHA request preparation failed', err);
+      return nativeFetch(input, init);
+    }
+  };
   const supabaseClient = window.supabase.createClient(
     SUPABASE_URL,
     SUPABASE_PUBLISHABLE_KEY,
     {
-      auth:{
-        experimental:{ passkey:true }
-      }
+      global:{fetch:authCaptchaFetch},
+      auth:{ experimental:{ passkey:true } }
     }
   );
 
   const TURNSTILE_SITE_KEY = "0x4AAAAAAEyirAeNw0vEmjVB";
   let turnstileWidgetId = null;
   let turnstileToken = "";
+  let turnstileTokenReceivedAt = 0;
   let captchaBusy = false;
   let captchaDeadlineTimer = null;
   let captchaProbeTimer = null;
@@ -5379,6 +5410,7 @@
 
   function captchaFailure(text="通信環境を確認して、もう一度お試しください。"){
     turnstileToken = "";
+    turnstileTokenReceivedAt = 0;
     clearTimeout(captchaDeadlineTimer);
     clearTimeout(captchaProbeTimer);
     showCaptchaStatus(text, "error");
@@ -5398,6 +5430,7 @@
         theme: "auto",
         callback(token){
           turnstileToken = token || "";
+          turnstileTokenReceivedAt = turnstileToken ? Date.now() : 0;
           clearTimeout(captchaDeadlineTimer);
           if(turnstileToken){
             showCaptchaStatus("セキュリティ認証が完了しました。", "ok");
@@ -5408,6 +5441,7 @@
         },
         "expired-callback"(){
           turnstileToken = "";
+          turnstileTokenReceivedAt = 0;
           showCaptchaStatus("認証の有効期限が切れました。もう一度認証してください。", "error");
           updateCaptchaActions();
         },
@@ -5426,6 +5460,7 @@
     clearTimeout(captchaDeadlineTimer);
     clearTimeout(captchaProbeTimer);
     turnstileToken = "";
+    turnstileTokenReceivedAt = 0;
     captchaLoadStarted = Date.now();
     showCaptchaStatus("セキュリティ認証中です…");
     const retry = $("captchaRetryBtn");
@@ -5450,6 +5485,7 @@
     clearTimeout(captchaDeadlineTimer);
     clearTimeout(captchaProbeTimer);
     turnstileToken = "";
+    turnstileTokenReceivedAt = 0;
     const el = $("authTurnstile");
     if(turnstileWidgetId !== null && window.turnstile){
       try{ window.turnstile.remove(turnstileWidgetId); }
@@ -5462,6 +5498,7 @@
 
   function resetTurnstile(){
     turnstileToken = "";
+    turnstileTokenReceivedAt = 0;
     if(turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.reset === "function"){
       try{ window.turnstile.reset(turnstileWidgetId); }
       catch(err){ console.warn("Turnstile reset failed", err); }
@@ -5470,7 +5507,18 @@
   }
 
   async function getCaptchaToken(messageEl){
-    if(turnstileToken) return turnstileToken;
+    // Turnstileのトークンは短時間で期限切れになるため再利用を避ける。
+    if(turnstileToken && turnstileTokenReceivedAt && Date.now()-turnstileTokenReceivedAt < 240000){
+      return turnstileToken;
+    }
+    if(turnstileToken){
+      resetTurnstile();
+      if(messageEl){
+        messageEl.textContent = "セキュリティ認証の有効期限が切れました。再認証後にもう一度お試しください。";
+        messageEl.className = "auth-message error";
+      }
+      return "";
+    }
     if(messageEl){
       messageEl.textContent = "セキュリティ認証の完了後にもう一度お試しください。";
       messageEl.className = "auth-message error";
@@ -12891,8 +12939,13 @@ function getContractBillingIncluded(siteId, month){
     message.className = "auth-message";
     let signedIn = false;
     try{
-      // パスキー開始リクエストにTurnstileトークンを明示的に渡す。
-      const {data, error} = await supabaseClient.auth.signInWithPasskey({captchaToken});
+      // SDKのオプション経由とGoTrueへのcaptcha_tokenの両方に対応。
+      // このリクエストだけにトークンを紐付け、他のAPIには使わない。
+      passkeyCaptchaForRequest = captchaToken;
+      const {data, error} = await supabaseClient.auth.signInWithPasskey({
+        captchaToken,
+        options:{captchaToken}
+      });
       if(error) throw error;
 
       let session = data?.session || null;
@@ -12906,11 +12959,15 @@ function getContractBillingIncluded(siteId, month){
       await bootstrapCloudForSession(session);
     }catch(err){
       console.error("passkey sign-in error", err);
-      message.textContent = /captcha|turnstile|captcha_token/i.test(String(err?.message || ""))
-        ? authFriendlyError(err, "セキュリティ認証をやり直してください。")
-        : passkeyFriendlyError(err);
+      const errorText = String(err?.message || "");
+      if(/no captcha_token found|captcha protection|captcha|turnstile/i.test(errorText)){
+        message.textContent = "パスキー認証時のCAPTCHA確認に失敗しました。再認証後にもう一度お試しください。改善しない場合はSupabase側のパスキー認証とCAPTCHA保護の対応確認が必要です。";
+      }else{
+        message.textContent = passkeyFriendlyError(err);
+      }
       message.className = "auth-message error";
     }finally{
+      passkeyCaptchaForRequest = "";
       captchaBusy = false;
       btn.disabled = false;
       // 使用したCAPTCHAトークンは使い回さず再取得する。
