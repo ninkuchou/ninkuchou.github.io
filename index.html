@@ -6996,6 +6996,7 @@
     if(Array.isArray(state.recentSelects.siteUsage)){
       state.recentSelects.siteUsage = state.recentSelects.siteUsage.filter(siteId=>siteId!==id);
     }
+    releaseEmptyDraftInvoiceNumbers();
     save(); renderAll();
   }
 
@@ -7014,13 +7015,48 @@
     if(!confirm("この作業員を削除する？関連する人工入力も消えるで。")) return;
     state.workers = state.workers.filter(x=>x.id!==id);
     state.entries = state.entries.filter(x=>x.workerId!==id);
+    releaseEmptyDraftInvoiceNumbers();
     save(); renderAll();
   }
 
 
+  // 入力を全削除した請求期間だけ、未発行の番号予約を解放する。
+  // 発行済みチェック（作成済み）付きの請求書は、監査・照合のため欠番として残す。
+  function invoicePeriodHasSourceData(clientId, month){
+    const client=clientById(clientId);
+    if(!client || !/^\d{4}-\d{2}$/.test(String(month||""))) return true;
+    const period=billingPeriodFor(client,month);
+    const siteIds=new Set(state.sites.filter(s=>String(s.clientId)===String(clientId)).map(s=>String(s.id)));
+    if(state.entries.some(e=>siteIds.has(String(e.siteId)) && dateInRange(e.date,period.start,period.end))) return true;
+    if(state.siteExpenses.some(e=>siteIds.has(String(e.siteId)) && dateInRange(e.date,period.start,period.end))) return true;
+    // 請負の出来高が残っている月は、人工を削除しても予約を保持する。
+    if(state.progressBillings.some(x=>siteIds.has(String(x.siteId)) && x.month===month && Number(x.percent||0)>0)) return true;
+    return false;
+  }
+
+  function releaseEmptyDraftInvoiceNumbers(){
+    if(!Array.isArray(state.invoiceNumbers) || !state.invoiceNumbers.length) return [];
+    const completed=state.recentSelects?.invoiceChecklistCompleted || {};
+    const released=[];
+    state.invoiceNumbers=state.invoiceNumbers.filter(item=>{
+      const key=`${item.clientId}__${item.month}`;
+      if(completed[key]) return true;
+      if(invoicePeriodHasSourceData(item.clientId,item.month)) return true;
+      released.push(item.number);
+      return false;
+    });
+    if(released.length && $("invoiceNumber")){
+      const current=state.invoiceNumbers.find(x=>String(x.clientId)===String($("invoiceClient")?.value||"") && x.month===$("invoiceMonth")?.value);
+      $("invoiceNumber").value=current?.number || "";
+      $("invoiceNumber").dataset.autoValue=current?.number || "";
+    }
+    return released;
+  }
+
   function removeEntryFromDay(id, date){
     if(!confirm("この人工入力を削除する？")) return;
     state.entries = state.entries.filter(x=>x.id!==id);
+    releaseEmptyDraftInvoiceNumbers();
     save();
     renderAll();
     showDayDetail(date);
@@ -7029,6 +7065,7 @@
   function removeSiteExpenseFromDay(id, date){
     if(!confirm("この現場経費を削除する？")) return;
     state.siteExpenses = state.siteExpenses.filter(x=>x.id!==id);
+    releaseEmptyDraftInvoiceNumbers();
     save();
     renderAll();
     showDayDetail(date);
@@ -7037,12 +7074,14 @@
   function removeSiteExpense(id){
     if(!confirm("この現場経費を削除する？")) return;
     state.siteExpenses = state.siteExpenses.filter(x=>x.id!==id);
+    releaseEmptyDraftInvoiceNumbers();
     save(); renderAll();
   }
 
   function removeEntry(id){
     if(!confirm("この入力を削除する？")) return;
     state.entries = state.entries.filter(x=>x.id!==id);
+    releaseEmptyDraftInvoiceNumbers();
     save(); renderAll();
   }
 
@@ -7753,6 +7792,7 @@
     captureBulkWorkerSelection();
     state.recentSelects.__lastBulkWorkerIds = [...bulkWorkerSelection()];
     rememberWorkerUsage(checked.map(chk=>chk.dataset.workerId));
+    if(removedEntries.length || removedExpenseCount>0) releaseEmptyDraftInvoiceNumbers();
     save();
     loadExistingDayForm(true);
     renderRecent();
@@ -8316,6 +8356,7 @@
 
     state.entries = state.entries.filter(e=>e.date!==date);
     state.siteExpenses = state.siteExpenses.filter(x=>x.date!==date);
+    const releasedNumbers=releaseEmptyDraftInvoiceNumbers();
     save();
     renderAll();
 
@@ -8325,7 +8366,7 @@
       detail.innerHTML = `${date} の入力はありません。`;
     }
 
-    alert(`${date} の入力をまとめて削除しました`);
+    alert(`${date} の入力をまとめて削除しました${releasedNumbers.length ? `\n未発行の請求書番号を解放しました：${releasedNumbers.join("、")}` : ""}`);
   }
 
 function showDayDetail(date){
@@ -9334,6 +9375,8 @@ function invoiceClientPrefix(clientId){
 
     // 元請けごとの通し番号だけでは、同じ取引先番号や手入力番号が重複する。
     // 自社内のすべての請求書番号と照合して空き番号を採番する。
+    // 入力のない月は番号を予約しない。削除後の再発番もここで防ぐ。
+    if(!invoicePeriodHasSourceData(clientId,month)) return "";
     const {sequence,number}=nextUniqueInvoiceNumber(clientId);
     state.invoiceNumbers.push({id:uid(),clientId,month,sequence,number});
     save();
@@ -9419,44 +9462,63 @@ function invoiceClientPrefix(clientId){
     const input = $("invoiceNumber");
     if(!input) return "";
 
-    const auto = invoiceNumberFor(clientId, month, createIfMissing);
-    if(auto && (!input.value || input.dataset.autoValue === input.value)){
-      input.value = auto;
-      input.dataset.autoValue = auto;
+    // 請求先・請求月に紐づく既存の発行番号が常に正本。
+    // 旧画面に残った入力値を採用して新規登録・再採番しない。
+    const stored = invoiceNumberFor(clientId,month,createIfMissing);
+    if(stored && input.value !== stored){
+      input.value=stored;
     }
-    return input.value.trim();
+    if(stored) input.dataset.autoValue=stored;
+    else if(!invoicePeriodHasSourceData(clientId,month)){
+      input.value="";
+      input.dataset.autoValue="";
+    }
+    return stored || input.value.trim();
   }
 
   function saveManualInvoiceNumber(){
     const clientId = $("invoiceClient")?.value || "";
     const month = $("invoiceMonth")?.value || monthLocal();
-    const value = $("invoiceNumber")?.value.trim() || "";
+    const input = $("invoiceNumber");
+    const value = input?.value.trim() || "";
     if(!clientId || !month || !value) return;
-
-    let item = state.invoiceNumbers.find(x=>x.clientId===clientId && x.month===month);
-    if(invoiceNumberConflict(value,item?.id || "")){
-      const proposal=nextUniqueInvoiceNumber(clientId,item?.id || "");
-      alert(`請求書番号「${value}」はすでに使用されています。\n重複を避けるため「${proposal.number}」に変更します。`);
-      $("invoiceNumber").value=proposal.number;
-      if(item){ item.number=proposal.number; item.sequence=proposal.sequence; }
-      else{ item={id:uid(),clientId,month,sequence:proposal.sequence,number:proposal.number}; state.invoiceNumbers.push(item); }
-      $("invoiceNumber").dataset.autoValue=proposal.number;
-      save();
+    if(!invoicePeriodHasSourceData(clientId,month)){
+      alert("この請求期間には入力データがないため、請求書番号を登録できません。");
+      input.value="";
+      input.dataset.autoValue="";
       return;
     }
-    if(!item){
-      item = {
-        id:uid(),
-        clientId,
-        month,
-        sequence:nextInvoiceSequence(clientId),
-        number:value
-      };
-      state.invoiceNumbers.push(item);
-    }else{
-      item.number = value;
+
+    const item=state.invoiceNumbers.find(x=>String(x.clientId)===String(clientId) && x.month===month);
+    const currentNumber=String(item?.number||"").trim();
+    if(value===currentNumber) return;
+
+    // すでに割り当てた請求書番号は編集によって自動変更しない。
+    // 他の請求月で使われている番号が指定された場合も、勝手に連番を進めない。
+    if(invoiceNumberConflict(value,item?.id||"")){
+      alert(`請求書番号「${value}」は、別の請求書ですでに使用されています。\n番号は自動変更せず、現在の請求書番号「${currentNumber || "未設定"}」に戻します。`);
+      input.value=currentNumber;
+      input.dataset.autoValue=currentNumber;
+      return;
     }
-    $("invoiceNumber").dataset.autoValue = value;
+
+    // クラウド保存済みの請求書では、ID付きの発行済み番号を保持する。
+    // 同じ番号の別IDを挿入するのを防ぐため、番号の再発行は行わない。
+    if(item && cloudReady && cloudCompanyId){
+      alert(`この請求月には請求書番号「${currentNumber}」が割り当てられています。\n既存請求書の編集では番号を維持します。`);
+      input.value=currentNumber;
+      input.dataset.autoValue=currentNumber;
+      return;
+    }
+
+    if(!item){
+      state.invoiceNumbers.push({
+        id:uid(),clientId,month,sequence:nextInvoiceSequence(clientId),number:value
+      });
+    }else{
+      item.number=value;
+    }
+    input.dataset.autoValue=value;
     save();
   }
 
