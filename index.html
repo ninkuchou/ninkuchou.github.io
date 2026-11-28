@@ -4497,6 +4497,39 @@
     .site-expense-row .site-expense-memo{width:100%;min-width:0}
     .site-expense-add{width:100%;margin:2px 0 8px}
 
+
+    /* 社印位置：標準位置を維持し、請求書のプレビュー・PDF印刷の双方に同じ移動量を適用 */
+    .invoice-company-stamp{
+      transform:translate(var(--stamp-position-x, 0mm), var(--stamp-position-y, 0mm)) !important;
+      transform-origin:center center !important;
+    }
+    /* 編集プレビューでは社印をドラッグ可能にする。印刷/PDFでは操作不可。 */
+    #invoicePreview .invoice-company-stamp{
+      pointer-events:auto !important;
+      cursor:grab;
+      touch-action:none;
+      user-select:none;
+      -webkit-user-select:none;
+      -webkit-user-drag:none;
+    }
+    #invoicePreview .invoice-company-stamp.dragging{
+      cursor:grabbing;
+      outline:2px dashed #2563eb;
+      outline-offset:3px;
+    }
+    @media print{
+      #invoicePreview .invoice-company-stamp{
+        pointer-events:none !important;
+        cursor:default !important;
+        outline:none !important;
+      }
+    }
+    .stamp-position-settings{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg, #f6f8fc)}
+    .stamp-position-settings .stamp-position-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    .stamp-position-settings label{display:block;margin:0 0 4px;font-size:13px;font-weight:700}
+    .stamp-position-settings input[type="number"]{width:100%;min-width:0}
+    .stamp-position-settings .helper{margin-top:8px}
+    @media(max-width:440px){.stamp-position-settings .stamp-position-fields{grid-template-columns:1fr}}
 </style>
 
   <link rel="manifest" href="/manifest.webmanifest">
@@ -5103,6 +5136,18 @@
           <button class="btn secondary" id="removeCompanyStampBtn" type="button">社印を削除</button>
         </div>
 
+        <div class="stamp-position-settings" aria-label="請求書の社印位置調整">
+          <div style="font-weight:800;margin-bottom:8px">社印の位置調整（請求書共通）</div>
+          <div class="stamp-position-fields">
+            <div><label for="companyStampOffsetX">左右の位置（mm）</label>
+              <input id="companyStampOffsetX" type="number" min="-60" max="60" step="0.1" inputmode="numeric" value="0"></div>
+            <div><label for="companyStampOffsetY">上下の位置（mm）</label>
+              <input id="companyStampOffsetY" type="number" min="-60" max="60" step="0.1" inputmode="numeric" value="0"></div>
+          </div>
+          <div class="helper">請求書プレビューの社印を指・マウスでつかんで移動できます（会社マークと同じ操作）。上下・左右の数値でも微調整でき、位置は自動保存されます。プレビュー・PDF両方に反映されます。</div>
+          <button class="btn secondary" id="resetCompanyStampPositionBtn" type="button" style="margin-top:10px">社印の位置を初期化</button>
+        </div>
+
         <label>会社マーク</label>
         <input id="companyLogoFile" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
         <div class="helper">JPG / PNG対応。請求書の1ページ目に表示し、プレビュー上でドラッグして好きな位置へ移動できます。</div>
@@ -5619,6 +5664,8 @@
   state.companyInfo.invoiceTaxCustom = state.companyInfo.invoiceTaxCustom || "";
   state.companyInfo.stampDataUrl = state.companyInfo.stampDataUrl || "";
   state.companyInfo.stampFileName = state.companyInfo.stampFileName || "";
+  state.companyInfo.stampOffsetX = Number.isFinite(Number(state.companyInfo.stampOffsetX)) ? Math.max(-60,Math.min(60,Number(state.companyInfo.stampOffsetX))) : 0;
+  state.companyInfo.stampOffsetY = Number.isFinite(Number(state.companyInfo.stampOffsetY)) ? Math.max(-60,Math.min(60,Number(state.companyInfo.stampOffsetY))) : 0;
   // 既存の元請けに番号がない場合は100から順に自動採番
   let _nextClientNo = 100;
   const _usedClientNos = new Set(
@@ -8923,7 +8970,12 @@ function showDayDetail(date){
     return includeLegacy ? String(bank.bankAccount || "").trim() : "";
   }
 
-function renderCompanyInfoForm(){
+function stampOffsetMm(value){
+    const n=Number(value);
+    return Number.isFinite(n) ? Math.max(-60, Math.min(60,n)) : 0;
+  }
+
+  function renderCompanyInfoForm(){
     if(!$("companyInfoName")) return;
     const companyInfoCard = $("companyInfoCard");
     if(companyInfoCard && companyInfoCard.dataset.initialized !== "true"){
@@ -8962,6 +9014,8 @@ function renderCompanyInfoForm(){
       $("invoiceTaxCustom").value = state.companyInfo?.invoiceTaxCustom || "";
       $("invoiceTaxCustom").style.display = ($("invoiceTax").value === "custom") ? "block" : "none";
     }
+    if($('companyStampOffsetX')) $('companyStampOffsetX').value = state.companyInfo?.stampOffsetX ?? 0;
+    if($('companyStampOffsetY')) $('companyStampOffsetY').value = state.companyInfo?.stampOffsetY ?? 0;
     renderCompanyStampPreview();
     renderCompanyLogoSettings();
   }
@@ -8999,7 +9053,9 @@ function renderCompanyInfoForm(){
       invoiceTax:$("invoiceTax")?.value || "10",
       invoiceTaxCustom:$("invoiceTaxCustom")?.value.trim() || "",
       stampDataUrl:state.companyInfo?.stampDataUrl || "",
-      stampFileName:state.companyInfo?.stampFileName || ""
+      stampFileName:state.companyInfo?.stampFileName || "",
+      stampOffsetX:stampOffsetMm($('companyStampOffsetX')?.value ?? state.companyInfo?.stampOffsetX),
+      stampOffsetY:stampOffsetMm($('companyStampOffsetY')?.value ?? state.companyInfo?.stampOffsetY)
     };
     save();
     renderInvoice();
@@ -10595,6 +10651,63 @@ function getContractBillingIncluded(siteId, month){
     preview.addEventListener("touchcancel", endPinch, {passive:true});
   }
 
+  // 会社マークと同じく、請求書プレビュー上の社印を直接スライドして配置する。
+  // 座標はA4用紙(210mm幅)基準の移動量に換算して保存し、PDF印刷でも同じ位置を使う。
+  function bindInvoiceStampDrag(){
+    const preview = $("invoicePreview");
+    if(!preview) return;
+    const stamps = preview.querySelectorAll(".invoice-company-stamp");
+    stamps.forEach(stamp=>{
+      if(stamp.dataset.dragBound === "true") return;
+      stamp.dataset.dragBound = "true";
+      stamp.draggable = false;
+      stamp.addEventListener("dragstart", e=>e.preventDefault());
+      stamp.addEventListener("pointerdown", event=>{
+        if(event.button !== undefined && event.button !== 0) return;
+        const page = stamp.closest(".invoice-paper-inner");
+        if(!page) return;
+        const rect = page.getBoundingClientRect();
+        if(rect.width <= 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const fromX = stampOffsetMm(state.companyInfo?.stampOffsetX);
+        const fromY = stampOffsetMm(state.companyInfo?.stampOffsetY);
+        const mmPerPixel = 210 / rect.width;
+        let currentX = fromX;
+        let currentY = fromY;
+        stamp.classList.add("dragging");
+        try{ stamp.setPointerCapture(event.pointerId); }catch(_err){}
+
+        const onMove = move=>{
+          if(move.pointerId !== event.pointerId) return;
+          currentX = stampOffsetMm(fromX + (move.clientX - startX) * mmPerPixel);
+          currentY = stampOffsetMm(fromY + (move.clientY - startY) * mmPerPixel);
+          stamp.style.setProperty("--stamp-position-x", `${currentX}mm`);
+          stamp.style.setProperty("--stamp-position-y", `${currentY}mm`);
+          if($("companyStampOffsetX")) $("companyStampOffsetX").value = String(Math.round(currentX * 10) / 10);
+          if($("companyStampOffsetY")) $("companyStampOffsetY").value = String(Math.round(currentY * 10) / 10);
+        };
+        const onEnd = end=>{
+          if(end.pointerId !== event.pointerId) return;
+          stamp.removeEventListener("pointermove",onMove);
+          stamp.removeEventListener("pointerup",onEnd);
+          stamp.removeEventListener("pointercancel",onEnd);
+          stamp.classList.remove("dragging");
+          try{ stamp.releasePointerCapture(event.pointerId); }catch(_err){}
+          state.companyInfo.stampOffsetX = Math.round(currentX * 10) / 10;
+          state.companyInfo.stampOffsetY = Math.round(currentY * 10) / 10;
+          scheduleCompanyInfoAutoSave(0);
+          renderInvoice();
+        };
+        stamp.addEventListener("pointermove", onMove);
+        stamp.addEventListener("pointerup", onEnd);
+        stamp.addEventListener("pointercancel", onEnd);
+      });
+    });
+  }
+
   function bindInvoiceLogoDrag(){
     const logo = document.querySelector("#invoicePreview .invoice-page-first .invoice-company-logo");
     if(!logo || logo.dataset.dragBound === "true") return;
@@ -11051,7 +11164,7 @@ function getContractBillingIncluded(siteId, month){
           ${(invoiceCompanyInfo.title || invoiceCompanyInfo.personName)
             ? `<div>${escapeHtml([invoiceCompanyInfo.title, invoiceCompanyInfo.personName].filter(Boolean).join("　"))}</div>`
             : ""}
-          ${invoiceCompanyInfo.stampDataUrl ? `<img class="invoice-company-stamp" src="${invoiceCompanyInfo.stampDataUrl}" alt="社印">` : ""}
+          ${invoiceCompanyInfo.stampDataUrl ? `<img class="invoice-company-stamp" style="--stamp-position-x:${stampOffsetMm(invoiceCompanyInfo.stampOffsetX)}mm;--stamp-position-y:${stampOffsetMm(invoiceCompanyInfo.stampOffsetY)}mm" src="${invoiceCompanyInfo.stampDataUrl}" alt="社印">` : ""}
         </div>
 
         <div class="design-greeting">
@@ -11169,7 +11282,7 @@ function getContractBillingIncluded(siteId, month){
           ${invoiceCompanyInfo.postalCode ? `<div>〒${escapeHtml(invoiceCompanyInfo.postalCode)}</div>` : ""}
           ${invoiceCompanyInfo.address ? `<div>${escapeHtml(invoiceCompanyInfo.address)}</div>` : ""}
           <div class="invoice-issuer-name">${escapeHtml(invoiceCompanyInfo.name || "") || "&nbsp;"}</div>
-          ${invoiceCompanyInfo.stampDataUrl ? `<img class="invoice-company-stamp" src="${invoiceCompanyInfo.stampDataUrl}" alt="社印">` : ""}
+          ${invoiceCompanyInfo.stampDataUrl ? `<img class="invoice-company-stamp" style="--stamp-position-x:${stampOffsetMm(invoiceCompanyInfo.stampOffsetX)}mm;--stamp-position-y:${stampOffsetMm(invoiceCompanyInfo.stampOffsetY)}mm" src="${invoiceCompanyInfo.stampDataUrl}" alt="社印">` : ""}
           ${(invoiceCompanyInfo.title || invoiceCompanyInfo.personName)
             ? `<div style="margin-top:9px">${escapeHtml([invoiceCompanyInfo.title, invoiceCompanyInfo.personName].filter(Boolean).join("　"))}</div>`
             : ""}
@@ -11320,6 +11433,7 @@ function getContractBillingIncluded(siteId, month){
         }
       });
       bindInvoiceLogoDrag();
+      bindInvoiceStampDrag();
     }
   }
 
@@ -11417,6 +11531,27 @@ function getContractBillingIncluded(siteId, month){
   $("cloudSyncStatus")?.addEventListener("click", ()=>{
     const detail = lastCloudErrorDetail || $("cloudSyncStatus")?.dataset?.detail || "";
     if(detail) alert("保存エラーの詳細\n\n" + detail);
+  });
+
+  for(const id of ["companyStampOffsetX", "companyStampOffsetY"]){
+    $(id)?.addEventListener("input", ()=>{
+      const key = id === "companyStampOffsetX" ? "stampOffsetX" : "stampOffsetY";
+      state.companyInfo[key] = stampOffsetMm($(id).value);
+      renderInvoice();
+      scheduleCompanyInfoAutoSave();
+    });
+    $(id)?.addEventListener("change", ()=>{
+      $(id).value = stampOffsetMm($(id).value);
+      scheduleCompanyInfoAutoSave(0);
+    });
+  }
+  $("resetCompanyStampPositionBtn")?.addEventListener("click", ()=>{
+    state.companyInfo.stampOffsetX = 0;
+    state.companyInfo.stampOffsetY = 0;
+    $("companyStampOffsetX").value = 0;
+    $("companyStampOffsetY").value = 0;
+    renderInvoice();
+    scheduleCompanyInfoAutoSave(0);
   });
 
   $("companyStampFile")?.addEventListener("change", async (event)=>{
