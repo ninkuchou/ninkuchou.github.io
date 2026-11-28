@@ -3562,14 +3562,6 @@
   #authTurnstile{
     max-width:100%;
   }
-  .auth-captcha-feedback{ text-align:center; min-height:44px; margin:2px 0 10px; }
-  .auth-captcha-status{ font-size:13px; color:#687c94; }
-  .auth-captcha-status.error{ color:#b91c1c; }
-  .auth-captcha-status.ready{ color:#17803d; }
-  .auth-captcha-retry{ margin:7px auto 0; padding:8px 14px; border:1px solid #b5c5db; border-radius:9px; color:#1553bd; background:#fff; font-weight:700; cursor:pointer; }
-  .auth-captcha-retry[hidden]{ display:none !important; }
-  #authSubmitBtn:disabled{ opacity:.55; cursor:not-allowed; }
-
 
   /* 白黒・帯なしのシンプル請求書 */
   .invoice-sheet.excel-template.invoice-format-simple{
@@ -4490,6 +4482,17 @@
   max-height:none !important;
 }
 
+
+    /* 複数経費の入力：必要な時のみ展開 */
+    .site-expense-rows{display:grid;gap:10px;margin:10px 0}
+    .site-expense-row{padding:12px;border:1px solid var(--line);border-radius:12px;background:#f8fafd;min-width:0}
+    .site-expense-row-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+    .site-expense-row-head strong{font-size:14px}
+    .site-expense-row-remove{padding:5px 10px;border:1px solid #facaca;border-radius:8px;background:white;color:#b42318;font-weight:700;min-height:34px}
+    .site-expense-row .expense-input-row{margin-bottom:7px}
+    .site-expense-row .site-expense-memo{width:100%;min-width:0}
+    .site-expense-add{width:100%;margin:2px 0 8px}
+
 </style>
 
   <link rel="manifest" href="/manifest.webmanifest">
@@ -4500,7 +4503,7 @@
 
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <script id="turnstileApiScript" src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
 </head>
 <body>
 
@@ -4538,11 +4541,7 @@
       <div class="auth-turnstile-wrap">
         <div id="authTurnstile" aria-label="セキュリティ確認"></div>
       </div>
-      <div class="auth-captcha-feedback" aria-live="polite">
-        <div id="authCaptchaStatus" class="auth-captcha-status loading">セキュリティ認証中です…</div>
-        <button id="authCaptchaRetry" class="auth-captcha-retry" type="button" hidden>認証を再読み込み</button>
-      </div>
-      <button id="authSubmitBtn" class="btn auth-submit" type="button" disabled>ログイン</button>
+      <button id="authSubmitBtn" class="btn auth-submit" type="button">ログイン</button>
       <button id="authForgotBtn" class="auth-forgot-btn" type="button">パスワードを忘れた方</button>
       <div id="authMessage" class="auth-message"></div>
       <div class="auth-note">データはログインした会社ごとに分けて保存されます。</div>
@@ -4633,20 +4632,10 @@
         <details id="siteExpenseDetails" class="expense-details">
           <summary id="siteExpenseSummary">現場経費を追加</summary>
           <div class="expense-details-body">
-            <div id="existingExpenseEditWrap" style="display:none">
-              <label for="existingExpenseSelect">登録済みの経費</label>
-              <select id="existingExpenseSelect"></select>
-            </div>
-            <label for="siteDayExpense">その日の現場経費</label>
-            <div class="expense-input-row">
-              <input id="siteDayExpense" inputmode="numeric" type="number" min="0" placeholder="金額">
-              <select id="siteDayExpenseTaxType" aria-label="現場経費の税区分">
-                <option value="excluded">税抜</option>
-                <option value="included">税込</option>
-              </select>
-            </div>
-            <input id="siteDayExpenseMemo" type="text" placeholder="経費メモ（任意）">
-            <label class="expense-billing-toggle"><input id="siteDayExpenseBillable" type="checkbox">この経費を請求する</label>
+            <p class="helper">必要な分だけ経費を追加できます。金額・税区分・メモ・請求するかをそれぞれ設定できます。</p>
+            <div id="siteExpenseRows" class="site-expense-rows"></div>
+            <button type="button" id="addSiteExpenseRow" class="btn secondary site-expense-add">＋ 経費をもう1件追加</button>
+            <p class="helper">※ 削除・変更した登録済みの経費は「人工・経費を登録」を押したときに反映されます。</p>
           </div>
         </details>
 
@@ -5361,188 +5350,53 @@
   const TURNSTILE_SITE_KEY = "0x4AAAAAAEyirAeNw0vEmjVB";
   let turnstileWidgetId = null;
   let turnstileToken = "";
-  let captchaState = "loading";
-  let captchaBusy = false;
-  let captchaLoadTimeout = null;
-  let captchaCheckTimer = null;
-  let captchaStartAt = 0;
-  let captchaLastScriptTry = Date.now();
-  let captchaAutoRetries = 0;
-  const CAPTCHA_SLOW_MS = 15000;
-  const CAPTCHA_TIMEOUT_MS = 90000;
-
-  function captchaPanelVisible(){
-    return $("normalAuthBox")?.style.display !== "none" && $("authOverlay")?.style.display !== "none";
-  }
-
-  function updateCaptchaUi(){
-    const status = $("authCaptchaStatus");
-    const retry = $("authCaptchaRetry");
-    const submit = $("authSubmitBtn");
-    const resetBtn = $("sendResetEmailBtn");
-    const ready = captchaState === "ready" && !!turnstileToken;
-    if(status){
-      status.textContent = ready ? "セキュリティ認証が完了しました" :
-        captchaState === "error" ? "認証サーバーに接続できません。再読み込みするか、登録済みのパスキーでログインしてください。" :
-        captchaState === "slow" ? "低速回線で認証を読み込み中です。しばらくお待ちください…" :
-        "セキュリティ認証中です…";
-      status.className = "auth-captcha-status " + (ready ? "ready" : captchaState === "error" ? "error" : "loading");
-    }
-    if(retry) retry.hidden = captchaState !== "error";
-    if(submit) submit.disabled = !ready || captchaBusy;
-    if(resetBtn) resetBtn.disabled = !ready || captchaBusy;
-  }
-
-  function setCaptchaState(state){
-    captchaState = state;
-    if(captchaLoadTimeout){ clearTimeout(captchaLoadTimeout); captchaLoadTimeout = null; }
-    if(state === "loading" || state === "slow"){
-      // 低速通信での待ち時間を確保。15秒経っても即エラーにはしない。
-      captchaLoadTimeout = setTimeout(()=>{
-        if(captchaState !== "loading" && captchaState !== "slow") return;
-        if(captchaStartAt && Date.now() - captchaStartAt >= CAPTCHA_TIMEOUT_MS){
-          setCaptchaState("error");
-          return;
-        }
-        setCaptchaState("slow");
-      }, state === "loading" ? CAPTCHA_SLOW_MS : 10000);
-    }
-    updateCaptchaUi();
-  }
 
   function ensureTurnstileRendered(){
     const container = $("authTurnstile");
     if(!container) return false;
     if(turnstileWidgetId !== null) return true;
     if(!window.turnstile || typeof window.turnstile.render !== "function") return false;
+
     try{
       turnstileWidgetId = window.turnstile.render(container, {
         sitekey: TURNSTILE_SITE_KEY,
         theme: "auto",
         callback(token){
           turnstileToken = token || "";
-          setCaptchaState(turnstileToken ? "ready" : "loading");
         },
         "expired-callback"(){
           turnstileToken = "";
-          setCaptchaState("loading");
-        },
-        "timeout-callback"(){
-          turnstileToken = "";
-          if(captchaAutoRetries < 2) {
-            captchaAutoRetries++;
-            setTimeout(()=>retryCaptcha(true), 2500);
-            setCaptchaState("slow");
-          } else setCaptchaState("error");
         },
         "error-callback"(){
           turnstileToken = "";
-          if(captchaAutoRetries < 2) {
-            captchaAutoRetries++;
-            setTimeout(()=>retryCaptcha(true), 2500);
-            setCaptchaState("slow");
-          } else setCaptchaState("error");
         }
       });
       return true;
     }catch(err){
       console.warn("Turnstile render failed", err);
-      setCaptchaState("error");
       return false;
     }
   }
 
-  function requestTurnstileScript(){
-    if(window.turnstile?.render) return;
-    const now = Date.now();
-    // 認証スクリプトを何重にもダウンロードしない。キャッシュも利用する。
-    if(now - captchaLastScriptTry < 18000) return;
-    captchaLastScriptTry = now;
-    document.getElementById("turnstileApiScript")?.remove();
-    const script = document.createElement("script");
-    script.id = "turnstileApiScript";
-    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-    script.async = true;
-    script.defer = true;
-    script.onload = ()=>ensureTurnstileRendered();
-    script.onerror = ()=>{
-      // 再試行はチェックタイマー側に任せ、短時間で失敗扱いしない。
-      if(captchaState === "loading") setCaptchaState("slow");
-    };
-    document.head.appendChild(script);
-  }
-
-  function startCaptchaCheck(){
-    if(captchaCheckTimer) clearInterval(captchaCheckTimer);
-    captchaStartAt = Date.now();
-    setCaptchaState("loading");
-    requestTurnstileScript();
-    ensureTurnstileRendered();
-    captchaCheckTimer = setInterval(()=>{
-      if(captchaState === "ready" || captchaState === "error"){
-        clearInterval(captchaCheckTimer);
-        captchaCheckTimer = null;
-        return;
-      }
-      if(Date.now() - captchaStartAt >= CAPTCHA_TIMEOUT_MS){
-        setCaptchaState("error");
-        return;
-      }
-      requestTurnstileScript();
-      ensureTurnstileRendered();
-    }, 1000);
-  }
-
-  function retryCaptcha(automatic = false){
-    if(!automatic) captchaAutoRetries = 0;
-    turnstileToken = "";
-    const container = $("authTurnstile");
-    if(turnstileWidgetId !== null && window.turnstile?.remove){
-      try{ window.turnstile.remove(turnstileWidgetId); }catch(err){ console.warn("CAPTCHA remove", err); }
-    }
-    turnstileWidgetId = null;
-    if(container) container.replaceChildren();
-    const message = $("authMessage");
-    if(message && message.classList.contains("error")){
-      message.textContent = "";
-      message.className = "auth-message";
-    }
-    // 読み込みに失敗した場合は、キャッシュが効く同じURLで再取得する。
-    if(!window.turnstile?.render){
-      captchaLastScriptTry = 0;
-    }
-    startCaptchaCheck();
-  }
-
   function resetTurnstile(){
     turnstileToken = "";
-    setCaptchaState("loading");
     if(turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.reset === "function"){
-      try{ window.turnstile.reset(turnstileWidgetId); }catch(err){ console.warn("Turnstile reset failed", err); setCaptchaState("error"); }
-    }else{
-      ensureTurnstileRendered();
+      try{ window.turnstile.reset(turnstileWidgetId); }catch(err){ console.warn("Turnstile reset failed", err); }
     }
   }
 
   async function getCaptchaToken(messageEl){
-    if(turnstileToken && captchaState === "ready") return turnstileToken;
+    for(let i = 0; i < 20 && !ensureTurnstileRendered(); i++){
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+
+    if(turnstileToken) return turnstileToken;
+
     if(messageEl){
-      messageEl.textContent = captchaState === "error" ? "通信環境を確認して、もう一度お試しください" : "セキュリティ認証中です…";
-      messageEl.className = "auth-message" + (captchaState === "error" ? " error" : "");
+      messageEl.textContent = "セキュリティ確認を完了してから、もう一度押してください。";
+      messageEl.className = "auth-message error";
     }
     return "";
-  }
-
-  function friendlyAuthError(err){
-    const raw = String(err?.message || "").toLowerCase();
-    if(/invalid login credentials|invalid credentials|invalid password|email not confirmed/.test(raw))
-      return /email not confirmed/.test(raw) ? "確認メール内のリンクを開いてからログインしてください。" : "メールアドレスまたはパスワードを確認してください。";
-    if(/already registered|user already registered/.test(raw)) return "このメールアドレスはすでに登録されています。";
-    if(/captcha|turnstile|challenge|verification|security/.test(raw)) return "セキュリティ認証に失敗しました。再読み込みして、もう一度お試しください。";
-    if(/network|failed to fetch|fetch failed|timeout|connection|load failed|通信/.test(raw))
-      return "通信環境を確認して、もう一度お試しください。";
-    if(/rate limit|too many requests/.test(raw)) return "操作が集中しています。少し時間を置いてお試しください。";
-    return "処理を完了できませんでした。通信環境を確認して、もう一度お試しください。";
   }
 
   let cloudCompanyId = "";
@@ -7153,12 +7007,7 @@
         customAllowances:entryCustomAllowanceOptions(worker,date,siteId).filter(x=>customIds.has(x.id))})
         : workerEntryCost(saved);
     });
-    const existingExpenses = state.siteExpenses.filter(x=>x.date===date && x.siteId===siteId);
-    const editingId = $("existingExpenseSelect").value;
-    const enteredExpense = Number($("siteDayExpense").value||0);
-    const expense = existingExpenses.reduce((sum,x)=>sum +
-      (String(x.id)===editingId ? (enteredExpense > 0 ? enteredExpense : Number(x.amount||0)) : Number(x.amount||0)),0)
-      + (!editingId ? enteredExpense : 0);
+    const expense = currentSiteExpenseDraft().reduce((sum,row)=>sum+Number(row.amount||0),0);
     preview.textContent = `保存する内容：${selected.size}人・人件費 ${yen(labor)}・現場経費 ${yen(expense)}`;
   }
 
@@ -7311,15 +7160,74 @@
     });
   });
 
-  function loadExpenseForEditing(){
-    const id = $("existingExpenseSelect").value;
-    const expense = state.siteExpenses.find(x=>String(x.id)===id && x.date===$("entryDate").value && x.siteId===$("entrySite").value);
-    $("siteDayExpense").value = expense ? expense.amount : "";
-    $("siteDayExpenseTaxType").value = expense?.taxType || "excluded";
-    $("siteDayExpenseMemo").value = expense?.memo || "";
-    $("siteDayExpenseBillable").checked = expense ? expense.billable !== false : state.recentSelects?.siteExpenseBillablePref === true;
+  // 入力中の経費は画面内で複数行管理。保存済みのidは維持して更新する。
+  let siteExpenseDraftRows = [];
+  let siteExpenseRowSerial = 0;
+  const nextSiteExpenseRowKey = () => `expense-row-${++siteExpenseRowSerial}`;
+  function blankSiteExpenseRow(){
+    return {key:nextSiteExpenseRowKey(),id:"",amount:"",taxType:"excluded",memo:"",
+      billable:state.recentSelects?.siteExpenseBillablePref === true};
+  }
+  function expenseRowIsFilled(row){
+    return String(row.amount ?? "").trim() !== "" || String(row.memo || "").trim() !== "";
+  }
+  function readSiteExpenseDraftFromDOM(){
+    const wrap = $("siteExpenseRows");
+    if(!wrap) return;
+    wrap.querySelectorAll(".site-expense-row").forEach(el=>{
+      const row=siteExpenseDraftRows.find(item=>item.key===el.dataset.key);
+      if(!row) return;
+      row.amount=el.querySelector(".site-expense-amount").value;
+      row.taxType=el.querySelector(".site-expense-tax").value;
+      row.memo=el.querySelector(".site-expense-memo").value;
+      row.billable=el.querySelector(".site-expense-billable").checked;
+    });
+  }
+  function renderSiteExpenseRows(){
+    const wrap=$("siteExpenseRows");
+    if(!wrap) return;
+    wrap.innerHTML=siteExpenseDraftRows.map((row,index)=>`<div class="site-expense-row" data-key="${row.key}">
+      <div class="site-expense-row-head"><strong>経費 ${index+1}${row.id ? '（登録済み）' : ''}</strong>
+        <button class="site-expense-row-remove" type="button" data-key="${row.key}" aria-label="経費${index+1}を削除">削除</button></div>
+      <div class="expense-input-row">
+        <input class="site-expense-amount" inputmode="numeric" type="number" min="0" step="1" placeholder="金額" aria-label="経費${index+1}の金額" value="${escapeHtml(String(row.amount ?? ''))}">
+        <select class="site-expense-tax" aria-label="経費${index+1}の税区分">
+          <option value="excluded" ${row.taxType==='excluded'?'selected':''}>税抜</option>
+          <option value="included" ${row.taxType==='included'?'selected':''}>税込</option>
+        </select>
+      </div>
+      <input class="site-expense-memo" type="text" placeholder="経費メモ（任意）" aria-label="経費${index+1}のメモ" value="${escapeHtml(String(row.memo || ''))}">
+      <label class="expense-billing-toggle"><input class="site-expense-billable" type="checkbox" ${row.billable?'checked':''}>この経費を請求する</label>
+    </div>`).join("");
     updateSiteExpenseSummary();
   }
+  function loadSiteExpenseDraft(expenses){
+    siteExpenseDraftRows=expenses.map(x=>({key:nextSiteExpenseRowKey(),id:String(x.id),amount:String(x.amount ?? ''),
+      taxType:x.taxType || 'excluded',memo:x.memo || '',billable:x.billable!==false}));
+    if(!siteExpenseDraftRows.length) siteExpenseDraftRows.push(blankSiteExpenseRow());
+    renderSiteExpenseRows();
+  }
+  function currentSiteExpenseDraft(){
+    readSiteExpenseDraftFromDOM();
+    return siteExpenseDraftRows.filter(expenseRowIsFilled);
+  }
+  $("addSiteExpenseRow").addEventListener("click",()=>{
+    readSiteExpenseDraftFromDOM();
+    siteExpenseDraftRows.push(blankSiteExpenseRow());
+    renderSiteExpenseRows();
+    $("siteExpenseDetails").open=true;
+    $("siteExpenseRows").lastElementChild?.querySelector('.site-expense-amount')?.focus();
+    updateEntrySavePreview();
+  });
+  $("siteExpenseRows").addEventListener("click",e=>{
+    const button=e.target.closest(".site-expense-row-remove");
+    if(!button) return;
+    readSiteExpenseDraftFromDOM();
+    siteExpenseDraftRows=siteExpenseDraftRows.filter(row=>row.key!==button.dataset.key);
+    if(!siteExpenseDraftRows.length) siteExpenseDraftRows.push(blankSiteExpenseRow());
+    renderSiteExpenseRows();
+    updateEntrySavePreview();
+  });
 
   function loadExistingDayForm(force=false){
     const date = $("entryDate").value;
@@ -7352,13 +7260,9 @@
     $("existingDaySummary").textContent = entries.length || expenses.length
       ? `この日の登録済み：${entries.length}人・現場経費${expenses.length}件。内容を修正して保存できます。`
       : "";
-    $("existingExpenseEditWrap").style.display = expenses.length ? "" : "none";
-    $("existingExpenseSelect").innerHTML = `<option value="">新しい経費を追加</option>` + expenses.map((expense,index)=>
-      `<option value="${escapeHtml(String(expense.id))}">${index+1}件目：${yen(expense.amount)}${expense.memo ? " / " + escapeHtml(expense.memo) : ""}</option>`
-    ).join("");
-    if(expenses.length) $("existingExpenseSelect").value=String(expenses[0].id);
-    loadExpenseForEditing();
-    $("siteExpenseDetails").open = expenses.length>0;
+    loadSiteExpenseDraft(expenses);
+    // 経費欄は登録済みでも折りたたむ。必要な時だけ開いて編集できる。
+    $("siteExpenseDetails").open = false;
     updateEntrySavePreview();
   }
 
@@ -7367,7 +7271,6 @@
     rememberSiteUsage($("entrySite").value);
     loadExistingDayForm(true);
   });
-  $("existingExpenseSelect").addEventListener("change",loadExpenseForEditing);
   ["input","change"].forEach(type=>$("view-input").addEventListener(type,()=>queueMicrotask(updateEntrySavePreview)));
 
 
@@ -7514,26 +7417,27 @@
 
   $("copyPreviousDayBtn")?.addEventListener("click", copyPreviousDayEntries);
 
-  $("siteDayExpenseBillable").checked = state.recentSelects.siteExpenseBillablePref === true;
-  $("siteDayExpenseBillable").addEventListener("change",()=>{
-    state.recentSelects.siteExpenseBillablePref = $("siteDayExpenseBillable").checked;
-    save();
-  });
-
   function updateSiteExpenseSummary(){
-    const amount = $("siteDayExpense").value;
-    const memo = $("siteDayExpenseMemo").value.trim();
-    const editing = !!$("existingExpenseSelect").value;
-    $("siteExpenseSummary").textContent = amount || memo
-      ? `現場経費 ${editing ? "編集中" : "入力中"}${amount ? " " + yen(amount) : ""}${memo ? " / " + memo : ""}`
+    const rows=currentSiteExpenseDraft();
+    const amount=rows.reduce((sum,row)=>sum+Number(row.amount||0),0);
+    $("siteExpenseSummary").textContent=rows.length
+      ? `現場経費 ${rows.length}件${amount ? "・計 " + yen(amount) : ""}`
       : "現場経費を追加";
   }
-  $("siteDayExpense").addEventListener("input", updateSiteExpenseSummary);
-  $("siteDayExpenseMemo").addEventListener("input", updateSiteExpenseSummary);
+  $("siteExpenseRows").addEventListener("input",()=>{
+    updateSiteExpenseSummary();
+    updateEntrySavePreview();
+  });
+  $("siteExpenseRows").addEventListener("change",e=>{
+    if(e.target.matches('.site-expense-billable')){
+      state.recentSelects.siteExpenseBillablePref=e.target.checked;
+    }
+    updateSiteExpenseSummary();
+    updateEntrySavePreview();
+  });
 
   $("addBulkEntryBtn").addEventListener("click", ()=>{
     if(!state.sites.length){ alert("先に現場を登録してください"); return; }
-    if(!state.workers.length){ alert("先に作業員を登録してください"); return; }
 
     const date = $("entryDate").value;
     const siteId = $("entrySite").value;
@@ -7545,11 +7449,16 @@
     if(!date){ alert("日付を選択してください"); return; }
     if(!siteId){ alert("現場を選択してください"); return; }
 
-    const siteExpense = Number($("siteDayExpense").value||0);
-    const siteExpenseTaxType = $("siteDayExpenseTaxType")?.value || "excluded";
-    const siteExpenseMemo = $("siteDayExpenseMemo").value.trim();
-    const siteExpenseBillable = $("siteDayExpenseBillable").checked;
-    const existingExpense = state.siteExpenses.find(x=>String(x.id)===$("existingExpenseSelect").value && x.date===date && x.siteId===siteId);
+    const expenseDraft=currentSiteExpenseDraft();
+    const invalidExpense=expenseDraft.find(row=>!Number.isFinite(Number(row.amount)) || Number(row.amount)<=0);
+    if(invalidExpense){
+      alert("現場経費の金額は1円以上で入力してください。メモだけの経費は登録できません。");
+      $("siteExpenseDetails").open=true;
+      return;
+    }
+    const filledExpenses=expenseDraft.map(row=>({id:row.id,amount:Number(row.amount),
+      taxType:row.taxType||"excluded",memo:(row.memo||"").trim(),billable:row.billable!==false}));
+    const siteExpenseCount=filledExpenses.length;
     const visibleUncheckedIds = new Set([...document.querySelectorAll("#bulkWorkerList .bulk-check:not(:checked)")].map(chk=>chk.dataset.workerId));
     const removedEntries = state.entries.filter(e=>e.date===date && e.siteId===siteId && visibleUncheckedIds.has(e.workerId));
 
@@ -7568,7 +7477,7 @@
       return;
     }
 
-    if(!checked.length && siteExpense <= 0 && !siteExpenseMemo && !removedEntries.length){
+    if(!checked.length && !siteExpenseCount && !removedEntries.length && !state.siteExpenses.some(x=>x.date===date && x.siteId===siteId)){
       alert("メンバーまたは現場経費のどちらかを入力してください");
       return;
     }
@@ -7632,14 +7541,20 @@
       }
     });
 
-    if(siteExpense > 0 || siteExpenseMemo){
-      if(existingExpense){
-        Object.assign(existingExpense,{amount:siteExpense,taxType:siteExpenseTaxType,billable:siteExpenseBillable,memo:siteExpenseMemo});
+    // 同じ日の経費をまとめて登録・更新。削除した行も保存時に反映する。
+    const savedExpenses=state.siteExpenses.filter(x=>x.date===date && x.siteId===siteId);
+    const keepIds=new Set(filledExpenses.filter(x=>x.id).map(x=>String(x.id)));
+    state.siteExpenses=state.siteExpenses.filter(x=>x.date!==date || x.siteId!==siteId || keepIds.has(String(x.id)));
+    filledExpenses.forEach(row=>{
+      const existing=state.siteExpenses.find(x=>String(x.id)===String(row.id) && x.date===date && x.siteId===siteId);
+      if(existing){
+        Object.assign(existing,{amount:row.amount,taxType:row.taxType,billable:row.billable,memo:row.memo});
       }else{
-        state.siteExpenses.push({id:uid(),date,siteId,amount:siteExpense,
-          taxType:siteExpenseTaxType,billable:siteExpenseBillable,memo:siteExpenseMemo});
+        state.siteExpenses.push({id:uid(),date,siteId,amount:row.amount,taxType:row.taxType,
+          billable:row.billable,memo:row.memo});
       }
-    }
+    });
+    const removedExpenseCount=savedExpenses.length - savedExpenses.filter(x=>keepIds.has(String(x.id))).length;
 
     // iPhone Safariでは、入力欄にフォーカスが残ったままalertを出すと
     // 数値入力UIが画面上に残って操作不能になることがあるため、
@@ -7655,12 +7570,14 @@
     renderSummary();
 
     let completeMessage = "";
-    if(checked.length && (siteExpense > 0 || siteExpenseMemo)){
-      completeMessage = checked.length + "人分＋現場経費を登録・更新しました";
+    if(checked.length && siteExpenseCount){
+      completeMessage = `${checked.length}人分＋現場経費${siteExpenseCount}件を登録・更新しました`;
     }else if(checked.length){
-      completeMessage = checked.length + "人分を登録・更新しました";
-    }else if(siteExpense > 0 || siteExpenseMemo){
-      completeMessage = existingExpense ? "現場経費を更新しました" : "現場経費を登録しました";
+      completeMessage = `${checked.length}人分を登録・更新しました${removedExpenseCount ? `（経費${removedExpenseCount}件削除）` : ""}`;
+    }else if(siteExpenseCount){
+      completeMessage = `現場経費${siteExpenseCount}件を登録・更新しました`;
+    }else if(removedExpenseCount){
+      completeMessage = `現場経費${removedExpenseCount}件を削除しました`;
     }else{
       completeMessage = `${removedEntries.length}人分の入力を削除しました`;
     }
@@ -8049,9 +7966,13 @@
     if(workerId && $("bulkCompanyFilter")?.value !== "all") $("bulkCompanyFilter").value = "all";
     loadExistingDayForm(true);
     if(expenseId){
-      $("existingExpenseSelect").value = String(expenseId);
-      loadExpenseForEditing();
       $("siteExpenseDetails").open = true;
+      const row=siteExpenseDraftRows.find(x=>String(x.id)===String(expenseId));
+      if(row){
+        const target=[...$("siteExpenseRows").querySelectorAll(".site-expense-row")]
+          .find(el=>el.dataset.key===row.key);
+        target?.scrollIntoView({behavior:"smooth",block:"center"});
+      }
     }
     const target = workerId
       ? [...document.querySelectorAll("#bulkWorkerList .member-row")].find(row=>row.querySelector(".bulk-check")?.dataset.workerId===workerId)
@@ -12587,8 +12508,7 @@ function getContractBillingIncluded(siteId, month){
     $("authSignupTab").classList.toggle("active", signup);
     $("authSignupCompanyWrap").style.display = signup ? "block" : "none";
     $("authSubmitBtn").textContent = signup ? "無料で新規登録" : "ログイン";
-    updateCaptchaUi();
-    setTimeout(()=>{ ensureTurnstileRendered(); updateCaptchaUi(); }, 0);
+    setTimeout(()=>ensureTurnstileRendered(), 0);
     $("authPassword").setAttribute("autocomplete", signup ? "new-password" : "current-password");
     if($("passkeyLoginWrap")) $("passkeyLoginWrap").style.display = signup ? "none" : "block";
     $("authOverlay").dataset.mode = mode;
@@ -12626,7 +12546,7 @@ function getContractBillingIncluded(siteId, month){
     if(reset) reset.style.display = panel === "reset" ? "block" : "none";
 
     if($("authOverlay")) $("authOverlay").style.display = "flex";
-    setTimeout(()=>{ ensureTurnstileRendered(); updateCaptchaUi(); }, 0);
+    setTimeout(()=>ensureTurnstileRendered(), 0);
   }
 
   async function sendPasswordResetEmail(){
@@ -12639,14 +12559,7 @@ function getContractBillingIncluded(siteId, month){
       return;
     }
 
-    if(captchaState !== "ready" || !turnstileToken){
-      message.textContent = "セキュリティ認証中です…";
-      message.className = "auth-message";
-      updateCaptchaUi();
-      return;
-    }
-    captchaBusy = true;
-    updateCaptchaUi();
+    $("sendResetEmailBtn").disabled = true;
     message.textContent = "送信中…";
     message.className = "auth-message";
 
@@ -12667,12 +12580,11 @@ function getContractBillingIncluded(siteId, month){
     }catch(err){
       localStorage.removeItem(PASSWORD_RESET_PENDING_KEY);
       console.error("password reset email error", err);
-      message.textContent = friendlyAuthError(err);
+      message.textContent = err?.message || "再設定メールを送信できませんでした。";
       message.className = "auth-message error";
     }finally{
-      captchaBusy = false;
       resetTurnstile();
-      updateCaptchaUi();
+      $("sendResetEmailBtn").disabled = false;
     }
   }
 
@@ -12748,7 +12660,6 @@ function getContractBillingIncluded(siteId, month){
     if(code === "too_many_passkeys") return "登録できるパスキーの上限に達しています。";
     if(code === "webauthn_challenge_expired") return "認証の有効時間が切れました。もう一度お試しください。";
     if(code === "webauthn_verification_failed") return "パスキーを確認できませんでした。もう一度お試しください。";
-    if(/captcha|captcha_token|turnstile/i.test(code + " " + message)) return "セキュリティ認証の確認に失敗しました。認証を再読み込みして、もう一度お試しください。";
     if(message.toLowerCase().includes("cancel")) return "パスキー認証をキャンセルしました。";
     return message || "パスキーを利用できませんでした。";
   }
@@ -12853,23 +12764,12 @@ function getContractBillingIncluded(siteId, month){
       return;
     }
 
-    // SupabaseのCAPTCHA保護が有効な場合、パスキー認証にも
-    // Turnstileで取得したトークンを一緒に送る必要がある。
-    const captchaToken = await getCaptchaToken(message);
-    if(!captchaToken){
-      message.textContent = captchaState === "error"
-        ? "セキュリティ認証に接続できません。認証を再読み込みしてください。"
-        : "セキュリティ認証が完了するまでお待ちください。";
-      message.className = "auth-message error";
-      return;
-    }
-
     btn.disabled = true;
     message.textContent = "パスキーを確認しています…";
     message.className = "auth-message";
 
     try{
-      const {data, error} = await supabaseClient.auth.signInWithPasskey({options:{captchaToken}});
+      const {data, error} = await supabaseClient.auth.signInWithPasskey();
       if(error) throw error;
 
       let session = data?.session || null;
@@ -13026,12 +12926,7 @@ function getContractBillingIncluded(siteId, month){
       return;
     }
 
-    if(captchaState !== "ready" || !turnstileToken){
-      updateCaptchaUi();
-      return;
-    }
-    captchaBusy = true;
-    updateCaptchaUi();
+    $("authSubmitBtn").disabled = true;
     message.textContent = mode === "signup" ? "登録中…" : "ログイン中…";
     message.className = "auth-message";
 
@@ -13072,12 +12967,11 @@ function getContractBillingIncluded(siteId, month){
       }
     }catch(err){
       console.error(err);
-      message.textContent = friendlyAuthError(err);
+      message.textContent = err?.message || "接続できませんでした。入力内容を確認してください。";
       message.className = "auth-message error";
     }finally{
-      captchaBusy = false;
       resetTurnstile();
-      updateCaptchaUi();
+      $("authSubmitBtn").disabled = false;
     }
   }
 
@@ -13104,12 +12998,6 @@ function getContractBillingIncluded(siteId, month){
   async function initSupabaseAuth(){
     setAuthMode("login");
     showAuthPanel("normal");
-    $("authCaptchaRetry")?.addEventListener("click", ()=>retryCaptcha(false));
-    // 電波が戻った際はユーザー操作なしで認証を再試行。
-    window.addEventListener("online", ()=>{
-      if(captchaPanelVisible() && captchaState !== "ready" && !captchaBusy) retryCaptcha(false);
-    });
-    startCaptchaCheck();
 
     if($("passkeyLoginBtn") && !window.PublicKeyCredential){
       $("passkeyLoginBtn").disabled = true;
