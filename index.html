@@ -5683,26 +5683,65 @@
   }
 
   function explainCloudError(err){
+    // Keep the actual database message. The previous generic duplicate message
+    // made it impossible for users to identify which record was conflicting.
     const raw = String(
       err?.message || err?.error_description || err?.details || err?.hint || err || "不明なエラー"
     ).trim();
     const lower = raw.toLowerCase();
     if(lower.includes("failed to fetch") || lower.includes("networkerror") || lower.includes("network request failed")){
-      return "通信に失敗した。電波・Wi-Fi・Safari再読込を確認して。";
+      return "通信に失敗しました。電波・Wi-Fi・Safari再読込を確認してください。\n詳細: " + raw;
     }
     if(lower.includes("jwt") || lower.includes("auth") || lower.includes("session") || lower.includes("token")){
-      return "ログイン状態の期限切れの可能性あり。一度ログアウトして再ログインして。";
+      return "ログイン状態の期限切れの可能性があります。再ログインしてください。\n詳細: " + raw;
     }
     if(lower.includes("row-level security") || lower.includes("permission") || lower.includes("not allowed") || lower.includes("forbidden")){
-      return `Supabaseの権限設定（RLS）で保存を拒否されています。\n\n詳細: ${raw}`;
+      return "Supabaseの権限設定（RLS）で保存を拒否されています。\n詳細: " + raw;
     }
     if(lower.includes("column") || lower.includes("schema") || lower.includes("does not exist")){
-      return "Supabaseのテーブル列が今のアプリと合ってない可能性あり。";
-    }
-    if(lower.includes("duplicate") || lower.includes("unique")){
-      return "重複データ制約で保存に失敗してる可能性あり。";
+      return "Supabaseのテーブル列とアプリの構造が合っていない可能性があります。\n詳細: " + raw;
     }
     return raw;
+  }
+
+  // Server conflict diagnostics: report the failing table and the server-side
+  // unique key, without guessing that a particular worker was responsible.
+  function explainCloudSaveFailure(table, error, batch=[]){
+    const labels={clients:"元請け会社",worker_companies:"所属会社",sites:"現場",
+      workers:"作業員",entries:"人工入力",site_expenses:"現場経費",
+      progress_billings:"出来高請求",contract_billing_includes:"請負の請求対象",
+      invoice_numbers:"請求書番号",company_settings:"自社設定"};
+    const name=labels[table] || table;
+    const raw=String(error?.message || "保存に失敗しました");
+    const detail=String(error?.details || "");
+    const hint=String(error?.hint || "");
+    const code=String(error?.code || "");
+    const isDuplicate=code==="23505" || /duplicate key|unique constraint|already exists/i.test([raw,detail].join(" "));
+    const parts=[`${name}（${table}）のクラウド保存でエラーが発生しました。`];
+    if(isDuplicate){
+      parts.push("\n重複制約に該当しています。どのデータかは次のデータベース詳細を確認してください。\n同じ日付・現場・作業員を編集する操作自体は重複ではありません。");
+    }
+    if(code) parts.push(`エラーコード: ${code}`);
+    if(raw) parts.push(`エラー内容: ${raw}`);
+    if(detail) parts.push(`データベース詳細: ${detail}`);
+    if(hint) parts.push(`ヒント: ${hint}`);
+    // Show candidates only when there is a single row in the failed request.
+    if(batch.length===1){
+      const row=batch[0];
+      if(table==="entries"){
+        const site=state.sites.find(x=>String(x.id)===String(row.site_id));
+        const worker=state.workers.find(x=>String(x.id)===String(row.worker_id));
+        parts.push(`保存対象: ${row.work_date} / 現場: ${site?.name || row.site_id} / 作業員: ${worker?.name || row.worker_id}`);
+      }else if(table==="site_expenses"){
+        const site=state.sites.find(x=>String(x.id)===String(row.site_id));
+        parts.push(`保存対象: ${row.expense_date} / 現場: ${site?.name || row.site_id} / 金額: ${Number(row.amount||0).toLocaleString("ja-JP")}円 / メモ: ${row.memo || "なし"}`);
+      }else if(row.name){
+        parts.push(`保存対象: ${row.name}`);
+      }
+    }else if(batch.length>1 && isDuplicate){
+      parts.push(`今回の送信件数: ${batch.length}件。複数件のため原因となった1件は確定できません。`);
+    }
+    return parts.join("\n");
   }
 
   function scheduleCloudSync(){
@@ -11821,7 +11860,7 @@ function getContractBillingIncluded(siteId, month){
           .from("clients")
           .upsert(selfClient, {onConflict:"id"});
         if(selfClientResult.error){
-          throw new Error(`clients: ${selfClientResult.error.message || selfClientResult.error.details || selfClientResult.error.hint || "自社データの保存に失敗しました"}`);
+          throw new Error(explainCloudSaveFailure("clients",selfClientResult.error,[selfClient]));
         }
       }
 
@@ -11844,7 +11883,7 @@ function getContractBillingIncluded(siteId, month){
             .from(table)
             .upsert(batch, {onConflict:"id"});
           if(result.error){
-            throw new Error(`${table}: ${result.error.message || result.error.details || result.error.hint || "保存に失敗しました"}`);
+            throw new Error(explainCloudSaveFailure(table,result.error,batch));
           }
         }
       }
@@ -11933,7 +11972,7 @@ function getContractBillingIncluded(siteId, month){
       };
       const settingsResult = await upsertCompanySettingsCompat(settings);
       if(settingsResult.error){
-        throw new Error(`company_settings: ${settingsResult.error.message || settingsResult.error.details || settingsResult.error.hint || "保存に失敗しました"}`);
+        throw new Error(explainCloudSaveFailure("company_settings",settingsResult.error,[settings]));
       }
 
       // 成功した状態を次回差分比較の基準にする。
