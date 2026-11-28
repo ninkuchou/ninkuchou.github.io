@@ -9286,37 +9286,126 @@ function renderCompanyInfoForm(){
     }
   }
 
-function nextInvoiceSequence(clientId){
+function invoiceClientPrefix(clientId){
+    const client = clientById(clientId);
+    return client?.clientNumber !== undefined && client?.clientNumber !== ""
+      ? String(client.clientNumber) : "100";
+  }
+
+  function invoiceNumberConflict(number, ignoreId=""){
+    const normalized=String(number||"").trim();
+    return !!normalized && state.invoiceNumbers.some(x=>
+      String(x.number||"").trim()===normalized && String(x.id)!==String(ignoreId));
+  }
+
+  function nextInvoiceSequence(clientId){
     const used = state.invoiceNumbers
-      .filter(x=>x.clientId===clientId)
+      .filter(x=>String(x.clientId)===String(clientId))
       .map(x=>Number(x.sequence||0))
-      .filter(n=>Number.isFinite(n) && n>0);
+      .filter(n=>Number.isSafeInteger(n) && n>0);
     return used.length ? Math.max(...used) + 1 : 1;
+  }
+
+  function nextUniqueInvoiceNumber(clientId, ignoreId="", reserved=new Set(), remoteRows=[]){
+    const prefix=invoiceClientPrefix(clientId);
+    const local=state.invoiceNumbers.filter(x=>String(x.id)!==String(ignoreId));
+    const usedSeq=new Set([...local,...remoteRows]
+      .filter(x=>String(x.clientId ?? x.client_id)===String(clientId))
+      .map(x=>Number(x.sequence)).filter(n=>Number.isSafeInteger(n) && n>0));
+    const allNumbers=new Set([
+      ...local.map(x=>String(x.number||"").trim()),
+      ...remoteRows.map(x=>String(x.number||"").trim()),
+      ...reserved
+    ]);
+    let sequence=1;
+    while(sequence<1000000){
+      const number=`${prefix}-${String(sequence).padStart(3,"0")}`;
+      if(!usedSeq.has(sequence) && !allNumbers.has(number)) return {sequence,number};
+      sequence++;
+    }
+    throw new Error("請求書番号の空き番号が見つかりませんでした");
   }
 
   function invoiceNumberFor(clientId, month, createIfMissing=false){
     if(!clientId || !month) return "";
-    const existing = state.invoiceNumbers.find(x=>x.clientId===clientId && x.month===month);
+    const existing = state.invoiceNumbers.find(x=>String(x.clientId)===String(clientId) && x.month===month);
     if(existing) return existing.number || "";
-
     if(!createIfMissing) return "";
 
-    const client = clientById(clientId);
-    const clientNo = client?.clientNumber !== undefined && client?.clientNumber !== ""
-      ? String(client.clientNumber)
-      : "100";
-    const sequence = nextInvoiceSequence(clientId);
-    const number = `${clientNo}-${String(sequence).padStart(3,"0")}`;
-
-    state.invoiceNumbers.push({
-      id:uid(),
-      clientId,
-      month,
-      sequence,
-      number
-    });
+    // 元請けごとの通し番号だけでは、同じ取引先番号や手入力番号が重複する。
+    // 自社内のすべての請求書番号と照合して空き番号を採番する。
+    const {sequence,number}=nextUniqueInvoiceNumber(clientId);
+    state.invoiceNumbers.push({id:uid(),clientId,month,sequence,number});
     save();
     return number;
+  }
+
+  // 保存前に、他端末を含むSupabase上の請求書番号と照合する。
+  // 発行済みのクラウド番号は原則維持し、新規番号のみ必要に応じて再採番する。
+  async function reconcileCloudInvoiceNumbers(){
+    if(!cloudReady || !cloudCompanyId) return;
+    const {data,error}=await supabaseClient.from("invoice_numbers")
+      .select("id,company_id,client_id,billing_month,sequence,number")
+      .eq("company_id",cloudCompanyId);
+    if(error) throw new Error("請求書番号の重複確認に失敗しました: "+(error.message||""));
+    const remote=data||[];
+    const key=(clientId,month)=>String(clientId)+"\u0000"+String(month);
+    const remoteByKey=new Map(remote.map(x=>[key(x.client_id,x.billing_month),x]));
+    const remoteById=new Map(remote.map(x=>[String(x.id),x]));
+    const alreadySelected=new Set();
+    const distinct=[];
+    for(const item of state.invoiceNumbers){
+      const k=key(item.clientId,item.month);
+      if(alreadySelected.has(k)) continue;
+      alreadySelected.add(k);
+      distinct.push(item);
+    }
+    let changed=distinct.length!==state.invoiceNumbers.length;
+    state.invoiceNumbers=distinct;
+    const reservedNumbers=new Set(remote.map(x=>String(x.number||"").trim()).filter(Boolean));
+    const retained=new Set();
+    let renumbered=0;
+    // First preserve all cloud rows belonging to the same client/month.
+    for(const item of state.invoiceNumbers){
+      const found=remoteByKey.get(key(item.clientId,item.month));
+      if(found && String(item.id)!==String(found.id)){
+        item.id=found.id;
+        item.number=found.number;
+        item.sequence=Number(found.sequence)||1;
+        changed=true;
+      }
+    }
+    // For each local record, exclude its own remote number while checking collisions.
+    for(const item of state.invoiceNumbers){
+      const own=remoteById.get(String(item.id));
+      const number=String(item.number||"").trim();
+      const conflictRemote=remote.some(x=>String(x.number||"").trim()===number && String(x.id)!==String(item.id));
+      const conflictLocal=retained.has(number);
+      const seq=Number(item.sequence);
+      const conflictSequence=remote.some(x=>String(x.client_id)===String(item.clientId) && Number(x.sequence)===seq && String(x.id)!==String(item.id))
+        || state.invoiceNumbers.some(x=>x!==item && String(x.clientId)===String(item.clientId) && Number(x.sequence)===seq && String(x.id)!==String(item.id) && retained.has(String(x.number||"").trim()));
+      if(!number || conflictRemote || conflictLocal || conflictSequence){
+        // Generate against all cloud and already-fixed local numbers.
+        const proposal=nextUniqueInvoiceNumber(item.clientId,item.id,retained,remote);
+        item.sequence=proposal.sequence;
+        item.number=proposal.number;
+        changed=true;
+        renumbered++;
+      }else if(!Number.isSafeInteger(Number(item.sequence)) || Number(item.sequence)<1){
+        item.sequence=nextInvoiceSequence(item.clientId);
+        changed=true;
+      }
+      retained.add(String(item.number||"").trim());
+    }
+    if(changed){
+      saveLocalOnly();
+      const selected=state.invoiceNumbers.find(x=>String(x.clientId)===String($("invoiceClient")?.value||"") && x.month===($("invoiceMonth")?.value||""));
+      if(selected && $("invoiceNumber")){
+        $("invoiceNumber").value=selected.number;
+        $("invoiceNumber").dataset.autoValue=selected.number;
+      }
+    }
+    if(renumbered) console.info(`重複する請求書番号を${renumbered}件自動変更しました`);
   }
 
   function syncInvoiceNumber(createIfMissing=false){
@@ -9340,6 +9429,16 @@ function nextInvoiceSequence(clientId){
     if(!clientId || !month || !value) return;
 
     let item = state.invoiceNumbers.find(x=>x.clientId===clientId && x.month===month);
+    if(invoiceNumberConflict(value,item?.id || "")){
+      const proposal=nextUniqueInvoiceNumber(clientId,item?.id || "");
+      alert(`請求書番号「${value}」はすでに使用されています。\n重複を避けるため「${proposal.number}」に変更します。`);
+      $("invoiceNumber").value=proposal.number;
+      if(item){ item.number=proposal.number; item.sequence=proposal.sequence; }
+      else{ item={id:uid(),clientId,month,sequence:proposal.sequence,number:proposal.number}; state.invoiceNumbers.push(item); }
+      $("invoiceNumber").dataset.autoValue=proposal.number;
+      save();
+      return;
+    }
     if(!item){
       item = {
         id:uid(),
@@ -11847,6 +11946,7 @@ function getContractBillingIncluded(siteId, month){
     setCloudStatus("保存中…", "syncing");
 
     try{
+      await reconcileCloudInvoiceNumbers();
       const rows = toCloudRows();
 
       // 「自社」を元請けにした現場は、sites の外部キーが参照できるように
