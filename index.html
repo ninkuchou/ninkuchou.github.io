@@ -9476,53 +9476,91 @@ function invoiceClientPrefix(clientId){
     return stored || input.value.trim();
   }
 
-  function saveManualInvoiceNumber(){
+  // 既存の請求書番号の手動変更は、元の行のIDを維持して更新する。
+  // 再利用したい欠番がクラウドに残っていれば拒否する（自動採番しない）。
+  async function saveManualInvoiceNumber(){
     const clientId = $("invoiceClient")?.value || "";
     const month = $("invoiceMonth")?.value || monthLocal();
     const input = $("invoiceNumber");
     const value = input?.value.trim() || "";
     if(!clientId || !month || !value) return;
+    const item = state.invoiceNumbers.find(x=>String(x.clientId)===String(clientId) && x.month===month);
+    const currentNumber = String(item?.number || "").trim();
+    const restore=()=>{
+      if(input){ input.value=currentNumber; input.dataset.autoValue=currentNumber; }
+    };
+    if(value===currentNumber) return;
     if(!invoicePeriodHasSourceData(clientId,month)){
       alert("この請求期間には入力データがないため、請求書番号を登録できません。");
-      input.value="";
-      input.dataset.autoValue="";
+      restore();
       return;
     }
-
-    const item=state.invoiceNumbers.find(x=>String(x.clientId)===String(clientId) && x.month===month);
-    const currentNumber=String(item?.number||"").trim();
-    if(value===currentNumber) return;
-
-    // すでに割り当てた請求書番号は編集によって自動変更しない。
-    // 他の請求月で使われている番号が指定された場合も、勝手に連番を進めない。
     if(invoiceNumberConflict(value,item?.id||"")){
-      alert(`請求書番号「${value}」は、別の請求書ですでに使用されています。\n番号は自動変更せず、現在の請求書番号「${currentNumber || "未設定"}」に戻します。`);
-      input.value=currentNumber;
-      input.dataset.autoValue=currentNumber;
+      alert(`請求書番号「${value}」は、別の請求書ですでに使用されています。\n現在の番号「${currentNumber || "未設定"}」を維持します。`);
+      restore();
       return;
     }
-
-    // クラウド保存済みの請求書では、ID付きの発行済み番号を保持する。
-    // 同じ番号の別IDを挿入するのを防ぐため、番号の再発行は行わない。
-    if(item && cloudReady && cloudCompanyId){
-      alert(`この請求月には請求書番号「${currentNumber}」が割り当てられています。\n既存請求書の編集では番号を維持します。`);
-      input.value=currentNumber;
-      input.dataset.autoValue=currentNumber;
+    // 「100-001」のように元請け番号と一致する場合は連番も同時に変更。
+    // これを更新しないと、後の自動採番で同じ連番が再利用されうる。
+    const prefix=invoiceClientPrefix(clientId);
+    const suffix=value.startsWith(prefix+"-") ? value.slice(prefix.length+1) : "";
+    const matched=/^[0-9]+$/.test(suffix) ? [value,suffix] : null;
+    const sequence=matched ? Number(matched[1]) : Number(item?.sequence || nextInvoiceSequence(clientId));
+    if(!Number.isSafeInteger(sequence) || sequence<=0){
+      alert("請求書番号の連番が正しくありません。");
+      restore();
       return;
     }
-
-    if(!item){
-      state.invoiceNumbers.push({
-        id:uid(),clientId,month,sequence:nextInvoiceSequence(clientId),number:value
-      });
-    }else{
-      item.number=value;
+    if(cloudReady && cloudCompanyId){
+      if(cloudSyncInFlight){
+        alert("クラウド保存中です。保存完了後にもう一度番号を変更してください。");
+        restore();
+        return;
+      }
+      // 変更前に未保存の作業データがあれば、番号変更と混在しないよう送信を待つ。
+      try{
+        const {data:rows,error:readError}=await supabaseClient.from("invoice_numbers")
+          .select("id,client_id,billing_month,sequence,number")
+          .eq("company_id",cloudCompanyId);
+        if(readError) throw readError;
+        const remote=rows || [];
+        const existing=remote.find(x=>String(x.client_id)===String(clientId) && x.billing_month===month);
+        const occupied=remote.some(x=>String(x.number||"").trim()===value && String(x.id)!==String(existing?.id||item?.id||""));
+        if(occupied){
+          alert(`請求書番号「${value}」はSupabaseですでに使用されています。別の番号を指定してください。`);
+          restore();
+          return;
+        }
+        if(existing){
+          const {error:updateError}=await supabaseClient.from("invoice_numbers")
+            .update({number:value,sequence})
+            .eq("company_id",cloudCompanyId)
+            .eq("id",existing.id);
+          if(updateError) throw updateError;
+          if(item) item.id=existing.id;
+        }
+        if(item){
+          item.number=value;
+          item.sequence=sequence;
+        }else{
+          state.invoiceNumbers.push({id:uid(),clientId,month,sequence,number:value});
+        }
+        // クラウドの更新後にローカルを反映する。次の同期では同じIDでUPDATEされる。
+        if(input){ input.value=value; input.dataset.autoValue=value; }
+        save();
+        return;
+      }catch(err){
+        console.error("invoice number manual update error",err);
+        alert(`請求書番号を変更できませんでした。${err?.message || "クラウドとの通信を確認してください。"}\n以前の番号を維持します。`);
+        restore();
+        return;
+      }
     }
-    input.dataset.autoValue=value;
+    if(item){item.number=value;item.sequence=sequence;}
+    else state.invoiceNumbers.push({id:uid(),clientId,month,sequence,number:value});
+    if(input) input.dataset.autoValue=value;
     save();
   }
-
-  
 function concretePaymentDate(client, period){
     const raw = String(client?.payment || "").trim();
     if(!raw) return "";
@@ -11331,7 +11369,7 @@ function getContractBillingIncluded(siteId, month){
     renderProgressBillingInputs();
     renderInvoice();
   });
-  $("invoiceNumber").addEventListener("change", ()=>{ saveManualInvoiceNumber(); renderInvoice(); });
+  $("invoiceNumber").addEventListener("change", async ()=>{ await saveManualInvoiceNumber(); renderInvoice(); });
   $("invoiceTax").addEventListener("change", ()=>{
     const isCustom = $("invoiceTax").value === "custom";
     $("invoiceTaxCustom").style.display = isCustom ? "block" : "none";
