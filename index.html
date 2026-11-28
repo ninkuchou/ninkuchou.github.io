@@ -3559,9 +3559,13 @@
   .auth-turnstile-wrap:empty{
     min-height:0;
   }
-  #authTurnstile{
-    max-width:100%;
-  }
+  #authTurnstile{max-width:100%;}
+  .captcha-status{margin:5px 0 0;text-align:center;font-size:12px;color:#51637f;min-height:19px;line-height:1.5;}
+  .captcha-status.ok{color:#15803d;}
+  .captcha-status.error{color:#b91c1c;}
+  .captcha-retry{display:block;margin:7px auto 4px;min-height:42px;border:1px solid #cbd5e1;border-radius:9px;background:#eff6ff;color:#1d4ed8;font-weight:700;font-size:13px;padding:8px 16px;cursor:pointer;}
+  .auth-submit:disabled{opacity:.56;cursor:not-allowed;}
+
 
   /* 白黒・帯なしのシンプル請求書 */
   .invoice-sheet.excel-template.invoice-format-simple{
@@ -4538,10 +4542,12 @@
       <label>パスワード</label>
       <input id="authPassword" type="password" placeholder="8文字以上" name="password" autocomplete="current-password" minlength="8">
 
-      <div class="auth-turnstile-wrap">
+      <div class="auth-turnstile-wrap" id="authTurnstileWrap">
         <div id="authTurnstile" aria-label="セキュリティ確認"></div>
       </div>
-      <button id="authSubmitBtn" class="btn auth-submit" type="button">ログイン</button>
+      <p id="captchaStatus" class="captcha-status" role="status" aria-live="polite">セキュリティ認証中です…</p>
+      <button id="captchaRetryBtn" class="captcha-retry" type="button" style="display:none">セキュリティ認証をやり直す</button>
+      <button id="authSubmitBtn" class="btn auth-submit" type="button" disabled>ログイン</button>
       <button id="authForgotBtn" class="auth-forgot-btn" type="button">パスワードを忘れた方</button>
       <div id="authMessage" class="auth-message"></div>
       <div class="auth-note">データはログインした会社ごとに分けて保存されます。</div>
@@ -4558,7 +4564,7 @@
         <div class="auth-reset-copy">登録しているメールアドレスに、パスワード再設定用のリンクを送ります。</div>
         <label>メールアドレス</label>
         <input id="forgotEmail" type="email" autocomplete="email" placeholder="name@example.com">
-        <button id="sendResetEmailBtn" class="btn auth-submit" type="button">再設定メールを送る</button>
+        <button id="sendResetEmailBtn" class="btn auth-submit" type="button" disabled>再設定メールを送る</button>
         <button id="forgotBackBtn" class="auth-reset-back" type="button">ログイン画面に戻る</button>
         <div id="forgotMessage" class="auth-message"></div>
       </div>
@@ -5350,25 +5356,63 @@
   const TURNSTILE_SITE_KEY = "0x4AAAAAAEyirAeNw0vEmjVB";
   let turnstileWidgetId = null;
   let turnstileToken = "";
+  let captchaBusy = false;
+  let captchaDeadlineTimer = null;
+  let captchaProbeTimer = null;
+  let captchaLoadStarted = 0;
+  const CAPTCHA_TIMEOUT_MS = 20000;
+
+  function showCaptchaStatus(text, kind=""){
+    const el = $("captchaStatus");
+    if(!el) return;
+    el.textContent = text;
+    el.className = "captcha-status" + (kind ? " " + kind : "");
+  }
+
+  function updateCaptchaActions(){
+    const verified = !!turnstileToken && !captchaBusy;
+    const login = $("authSubmitBtn");
+    const forgot = $("sendResetEmailBtn");
+    if(login) login.disabled = !verified;
+    if(forgot) forgot.disabled = !verified;
+  }
+
+  function captchaFailure(text="通信環境を確認して、もう一度お試しください。"){
+    turnstileToken = "";
+    clearTimeout(captchaDeadlineTimer);
+    clearTimeout(captchaProbeTimer);
+    showCaptchaStatus(text, "error");
+    const retry = $("captchaRetryBtn");
+    if(retry) retry.style.display = "block";
+    updateCaptchaActions();
+  }
 
   function ensureTurnstileRendered(){
     const container = $("authTurnstile");
     if(!container) return false;
     if(turnstileWidgetId !== null) return true;
     if(!window.turnstile || typeof window.turnstile.render !== "function") return false;
-
     try{
       turnstileWidgetId = window.turnstile.render(container, {
         sitekey: TURNSTILE_SITE_KEY,
         theme: "auto",
         callback(token){
           turnstileToken = token || "";
+          clearTimeout(captchaDeadlineTimer);
+          if(turnstileToken){
+            showCaptchaStatus("セキュリティ認証が完了しました。", "ok");
+            const retry = $("captchaRetryBtn");
+            if(retry) retry.style.display = "none";
+          }
+          updateCaptchaActions();
         },
         "expired-callback"(){
           turnstileToken = "";
+          showCaptchaStatus("認証の有効期限が切れました。もう一度認証してください。", "error");
+          updateCaptchaActions();
         },
         "error-callback"(){
-          turnstileToken = "";
+          captchaFailure();
         }
       });
       return true;
@@ -5378,25 +5422,83 @@
     }
   }
 
+  function beginCaptchaCheck(){
+    clearTimeout(captchaDeadlineTimer);
+    clearTimeout(captchaProbeTimer);
+    turnstileToken = "";
+    captchaLoadStarted = Date.now();
+    showCaptchaStatus("セキュリティ認証中です…");
+    const retry = $("captchaRetryBtn");
+    if(retry) retry.style.display = "none";
+    updateCaptchaActions();
+    const probe = ()=>{
+      if(turnstileToken) return;
+      if(ensureTurnstileRendered()) return;
+      if(Date.now() - captchaLoadStarted >= CAPTCHA_TIMEOUT_MS){
+        captchaFailure();
+        return;
+      }
+      captchaProbeTimer = setTimeout(probe, 350);
+    };
+    probe();
+    captchaDeadlineTimer = setTimeout(()=>{
+      if(!turnstileToken) captchaFailure();
+    }, CAPTCHA_TIMEOUT_MS);
+  }
+
+  function retryCaptcha(){
+    clearTimeout(captchaDeadlineTimer);
+    clearTimeout(captchaProbeTimer);
+    turnstileToken = "";
+    const el = $("authTurnstile");
+    if(turnstileWidgetId !== null && window.turnstile){
+      try{ window.turnstile.remove(turnstileWidgetId); }
+      catch(err){ console.warn("Turnstile remove failed", err); }
+    }
+    turnstileWidgetId = null;
+    if(el) el.innerHTML = "";
+    beginCaptchaCheck();
+  }
+
   function resetTurnstile(){
     turnstileToken = "";
     if(turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.reset === "function"){
-      try{ window.turnstile.reset(turnstileWidgetId); }catch(err){ console.warn("Turnstile reset failed", err); }
+      try{ window.turnstile.reset(turnstileWidgetId); }
+      catch(err){ console.warn("Turnstile reset failed", err); }
     }
+    beginCaptchaCheck();
   }
 
   async function getCaptchaToken(messageEl){
-    for(let i = 0; i < 20 && !ensureTurnstileRendered(); i++){
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-
     if(turnstileToken) return turnstileToken;
-
     if(messageEl){
-      messageEl.textContent = "セキュリティ確認を完了してから、もう一度押してください。";
+      messageEl.textContent = "セキュリティ認証の完了後にもう一度お試しください。";
       messageEl.className = "auth-message error";
     }
     return "";
+  }
+
+  function authFriendlyError(err, fallback){
+    const raw = String(err?.message || "");
+    if(/captcha|turnstile|challenge|security check|verification failed/i.test(raw)) return "セキュリティ認証を確認できませんでした。認証をやり直して、再度お試しください。";
+    if(/invalid login credentials/i.test(raw)) return "メールアドレスまたはパスワードが正しくありません。";
+    if(/email not confirmed/i.test(raw)) return "メールの確認が完了していません。確認メールをご確認ください。";
+    if(/already registered|user already registered/i.test(raw)) return "このメールアドレスは既に登録されています。";
+    if(/network|failed to fetch|fetch failed|timeout|load failed|connection|503|504/i.test(raw)) return "通信環境を確認して、もう一度お試しください。";
+    return fallback || "通信環境を確認して、もう一度お試しください。";
+  }
+
+  function placeCaptchaForPanel(panel){
+    const wrap = $("authTurnstileWrap");
+    const status = $("captchaStatus");
+    const retry = $("captchaRetryBtn");
+    const target = panel === "forgot" ? $("sendResetEmailBtn") : $("authSubmitBtn");
+    if(!wrap || !target) return;
+    [wrap,status,retry].forEach(node=>{ if(node) target.parentNode.insertBefore(node,target); });
+    wrap.style.display = panel === "reset" ? "none" : "flex";
+    if(status) status.style.display = panel === "reset" ? "none" : "block";
+    if(retry && panel === "reset") retry.style.display = "none";
+    if(panel !== "reset") retryCaptcha();
   }
 
   let cloudCompanyId = "";
@@ -12508,7 +12610,8 @@ function getContractBillingIncluded(siteId, month){
     $("authSignupTab").classList.toggle("active", signup);
     $("authSignupCompanyWrap").style.display = signup ? "block" : "none";
     $("authSubmitBtn").textContent = signup ? "無料で新規登録" : "ログイン";
-    setTimeout(()=>ensureTurnstileRendered(), 0);
+    if(!turnstileToken && !captchaLoadStarted) beginCaptchaCheck();
+    updateCaptchaActions();
     $("authPassword").setAttribute("autocomplete", signup ? "new-password" : "current-password");
     if($("passkeyLoginWrap")) $("passkeyLoginWrap").style.display = signup ? "none" : "block";
     $("authOverlay").dataset.mode = mode;
@@ -12546,10 +12649,11 @@ function getContractBillingIncluded(siteId, month){
     if(reset) reset.style.display = panel === "reset" ? "block" : "none";
 
     if($("authOverlay")) $("authOverlay").style.display = "flex";
-    setTimeout(()=>ensureTurnstileRendered(), 0);
+    placeCaptchaForPanel(panel);
   }
 
   async function sendPasswordResetEmail(){
+    if(captchaBusy || !turnstileToken) return;
     const email = ($("forgotEmail")?.value || "").trim();
     const message = $("forgotMessage");
 
@@ -12559,7 +12663,8 @@ function getContractBillingIncluded(siteId, month){
       return;
     }
 
-    $("sendResetEmailBtn").disabled = true;
+    captchaBusy = true;
+    updateCaptchaActions();
     message.textContent = "送信中…";
     message.className = "auth-message";
 
@@ -12580,11 +12685,11 @@ function getContractBillingIncluded(siteId, month){
     }catch(err){
       localStorage.removeItem(PASSWORD_RESET_PENDING_KEY);
       console.error("password reset email error", err);
-      message.textContent = err?.message || "再設定メールを送信できませんでした。";
+      message.textContent = authFriendlyError(err, "再設定メールを送信できませんでした。通信環境を確認して、もう一度お試しください。");
       message.className = "auth-message error";
     }finally{
+      captchaBusy = false;
       resetTurnstile();
-      $("sendResetEmailBtn").disabled = false;
     }
   }
 
@@ -12904,6 +13009,7 @@ function getContractBillingIncluded(siteId, month){
   }
 
   async function submitAuth(){
+    if(captchaBusy || !turnstileToken) return;
     const mode = $("authOverlay").dataset.mode || "login";
     const email = $("authEmail").value.trim();
     const password = $("authPassword").value;
@@ -12926,7 +13032,8 @@ function getContractBillingIncluded(siteId, month){
       return;
     }
 
-    $("authSubmitBtn").disabled = true;
+    captchaBusy = true;
+    updateCaptchaActions();
     message.textContent = mode === "signup" ? "登録中…" : "ログイン中…";
     message.className = "auth-message";
 
@@ -12967,11 +13074,11 @@ function getContractBillingIncluded(siteId, month){
       }
     }catch(err){
       console.error(err);
-      message.textContent = err?.message || "接続できませんでした。入力内容を確認してください。";
+      message.textContent = authFriendlyError(err, "接続できませんでした。通信環境を確認して、もう一度お試しください。");
       message.className = "auth-message error";
     }finally{
+      captchaBusy = false;
       resetTurnstile();
-      $("authSubmitBtn").disabled = false;
     }
   }
 
@@ -13007,6 +13114,7 @@ function getContractBillingIncluded(siteId, month){
     $("authLoginTab").addEventListener("click", ()=>setAuthMode("login"));
     $("authSignupTab").addEventListener("click", ()=>setAuthMode("signup"));
     $("authSubmitBtn").addEventListener("click", submitAuth);
+    $("captchaRetryBtn")?.addEventListener("click", retryCaptcha);
     $("passkeyLoginBtn")?.addEventListener("click", signInWithPasskey);
     $("registerPasskeyBtn")?.addEventListener("click", registerPasskey);
 
