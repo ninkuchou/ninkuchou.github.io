@@ -4650,6 +4650,7 @@
       🧾<span id="invoiceAlertCount">0</span>
     </button>
     <button id="billingPortalBtn" type="button">契約管理</button>
+    <button id="bankMailTestBtn" type="button" hidden style="background:#fff3cd;border:1px solid #e0ad2c;color:#654500;padding:6px 10px;border-radius:8px;font-size:12px;cursor:pointer">📧 通知メールテスト</button>
     <button id="logoutBtn" type="button">ログアウト</button>
   </div>
 
@@ -12893,6 +12894,57 @@ function getContractBillingIncluded(siteId, month){
       message.textContent = "お申し込みは完了しています。反映に時間がかかっているため、少し待ってから再読み込みしてください。";
     }
     return allowed;
+  }
+
+  // 一時的な運営者向けメールテスト。URLに ?bank_mail_test=1 を付けた場合だけボタンを表示。
+  // 真の権限確認は Edge Function 側で BANK_TRANSFER_ADMIN_EMAIL と認証ユーザーを照合する。
+  const bankMailTestButton = $("bankMailTestBtn");
+  if(bankMailTestButton && new URLSearchParams(window.location.search).get("bank_mail_test") === "1"){
+    bankMailTestButton.hidden = false;
+    bankMailTestButton.style.display = "inline-block";
+    let bankMailTestBusy = false;
+    bankMailTestButton.addEventListener("click", async ()=>{
+      if(bankMailTestBusy) return;
+      if(!window.confirm("テストメールを運営者宛に2通送信します。振込申請や契約情報は変更しません。実行しますか？")) return;
+      bankMailTestBusy = true;
+      bankMailTestButton.disabled = true;
+      bankMailTestButton.textContent = "📧 テスト送信中…";
+      try{
+        const {data: sessionData, error: sessionError} = await supabaseClient.auth.getSession();
+        const token = sessionData?.session?.access_token;
+        if(sessionError || !token) throw new Error("ログイン情報を取得できません。再ログインしてください。");
+        const controller = new AbortController();
+        const timer = setTimeout(()=>controller.abort(), 35000);
+        let response;
+        try{
+          response = await fetch(SUPABASE_URL + "/functions/v1/bank-transfer-email-test", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "apikey": SUPABASE_PUBLISHABLE_KEY,
+              "Authorization": "Bearer " + token
+            },
+            body: "{}",
+            signal: controller.signal
+          });
+        }finally{
+          clearTimeout(timer);
+        }
+        const result = await response.json().catch(()=>({}));
+        if(!response.ok){
+          throw new Error(result.error || result.message || "送信に失敗しました（HTTP " + response.status + "）。");
+        }
+        const results = Array.isArray(result.mail_results) ? result.mail_results : [];
+        if(results.length !== 2 || !results.every(x=>x.ok)) throw new Error("送信結果を確認できませんでした。");
+        window.alert("テスト送信成功！運営者の受信箱で2通を確認してください。\n受付番号：" + String(result.reference_code || "(なし)"));
+      }catch(err){
+        window.alert("メールテスト失敗：" + (err?.name === "AbortError" ? "通信がタイムアウトしました。" : String(err?.message || "不明なエラー")));
+      }finally{
+        bankMailTestBusy = false;
+        bankMailTestButton.disabled = false;
+        bankMailTestButton.textContent = "📧 通知メールテスト";
+      }
+    });
   }
 
   let bankTransferRequestBusy = false;
