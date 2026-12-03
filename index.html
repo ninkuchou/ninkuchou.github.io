@@ -206,7 +206,7 @@
     .worker-custom-allowance-row button{border:0;background:#fee2e2;color:var(--danger);border-radius:8px;min-height:42px;cursor:pointer}
     .contract-item-row{border:1px solid var(--line);border-radius:10px;padding:9px;margin-top:8px}
     .contract-item-row input{min-width:0;margin:0}
-    .contract-item-fields{display:grid;grid-template-columns:minmax(0,.65fr) minmax(0,.65fr) minmax(0,1.18fr) minmax(0,1.32fr) 36px;gap:5px;align-items:end;margin-top:7px}
+    .contract-item-fields{display:grid;grid-template-columns:minmax(0,.76fr) minmax(0,.65fr) minmax(0,1.07fr) minmax(0,1.32fr) 36px;gap:5px;align-items:end;margin-top:7px}
     .contract-item-fields label{display:block;margin:0 0 4px;font-size:11px}
     .contract-item-fields>div{min-width:0}
     .contract-item-fields input{width:100%;padding:8px 5px;font-variant-numeric:tabular-nums;font-size:16px}
@@ -218,7 +218,7 @@
     .contract-item-fields input[type=number]{appearance:textfield;-moz-appearance:textfield}
     .contract-item-row button{border:0;background:#fee2e2;color:var(--danger);border-radius:8px;min-height:42px;cursor:pointer}
     @media(max-width:430px){
-      .contract-item-fields{grid-template-columns:minmax(0,.53fr) minmax(0,.53fr) minmax(0,1.24fr) minmax(0,1.4fr) 32px;gap:4px}
+      .contract-item-fields{grid-template-columns:minmax(0,.68fr) minmax(0,.53fr) minmax(0,1.09fr) minmax(0,1.4fr) 32px;gap:4px}
       .contract-item-fields input{padding:7px 3px}
     }
     .helper{font-size:12px;color:var(--sub);margin-top:8px;line-height:1.5}
@@ -6299,14 +6299,41 @@
     updateSiteContractTotal();
   }
 
-  // 請負内訳：桁数に応じて数値欄だけを縮小し、金額の末尾が隠れないようにする。
+  // 請負内訳：通常のサイズを維持しつつ、欄に収まらない数値だけ縮小する。
+  const contractDigitCanvas = document.createElement("canvas");
+  const contractDigitContext = contractDigitCanvas.getContext("2d");
   function fitContractItemDigits(input){
     if(!input) return;
-    const digits = String(input.value||"").replace(/[^0-9]/g, "").length;
-    input.classList.toggle("contract-digits-medium", digits >= 6 && digits < 8);
-    input.classList.toggle("contract-digits-long", digits >= 8);
-    input.title = input.value === "" ? "" : String(input.value);
+    const value = String(input.value||"");
+    const digits = value.replace(/[^0-9]/g, "").length;
+    if(input.classList.contains("contract-item-quantity")){
+      // 数量は小数点を含むことがあるため、桁数ではなく描画幅で判定。
+      input.classList.remove("contract-digits-medium", "contract-digits-long");
+      input.style.fontSize = "16px";
+      if(contractDigitContext && input.clientWidth && value){
+        const style = getComputedStyle(input);
+        const available = input.clientWidth - parseFloat(style.paddingLeft||0)
+          - parseFloat(style.paddingRight||0) - 5;
+        const family = style.fontFamily || "sans-serif";
+        const weight = style.fontWeight || "400";
+        for(let size=16;size>=11;size--){
+          contractDigitContext.font = `${weight} ${size}px ${family}`;
+          if(contractDigitContext.measureText(value).width <= available || size === 11){
+            input.style.fontSize = `${size}px`;
+            break;
+          }
+        }
+      }
+    }else{
+      input.classList.toggle("contract-digits-medium", digits >= 6 && digits < 8);
+      input.classList.toggle("contract-digits-long", digits >= 8);
+    }
+    input.title = value;
   }
+  window.addEventListener("resize", ()=>{
+    document.querySelectorAll("#siteContractItemsList .contract-item-quantity")
+      .forEach(fitContractItemDigits);
+  });
 
   function updateSiteContractTotal(){
     const rows = [...document.querySelectorAll("#siteContractItemsList .contract-item-row")];
