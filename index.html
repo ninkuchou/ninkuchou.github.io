@@ -206,10 +206,21 @@
     .worker-custom-allowance-row button{border:0;background:#fee2e2;color:var(--danger);border-radius:8px;min-height:42px;cursor:pointer}
     .contract-item-row{border:1px solid var(--line);border-radius:10px;padding:9px;margin-top:8px}
     .contract-item-row input{min-width:0;margin:0}
-    .contract-item-fields{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,.7fr) minmax(0,1fr) minmax(0,1fr) 38px;gap:6px;align-items:end;margin-top:7px}
+    .contract-item-fields{display:grid;grid-template-columns:minmax(0,.65fr) minmax(0,.65fr) minmax(0,1.18fr) minmax(0,1.32fr) 36px;gap:5px;align-items:end;margin-top:7px}
     .contract-item-fields label{display:block;margin:0 0 4px;font-size:11px}
     .contract-item-fields>div{min-width:0}
+    .contract-item-fields input{width:100%;padding:8px 5px;font-variant-numeric:tabular-nums;font-size:16px}
+    .contract-item-fields .contract-item-price,.contract-item-fields .contract-item-amount{text-align:right}
+    .contract-item-fields input.contract-digits-medium{font-size:14px}
+    .contract-item-fields input.contract-digits-long{font-size:12px}
+    .contract-item-fields input[type=number]::-webkit-inner-spin-button,
+    .contract-item-fields input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+    .contract-item-fields input[type=number]{appearance:textfield;-moz-appearance:textfield}
     .contract-item-row button{border:0;background:#fee2e2;color:var(--danger);border-radius:8px;min-height:42px;cursor:pointer}
+    @media(max-width:430px){
+      .contract-item-fields{grid-template-columns:minmax(0,.53fr) minmax(0,.53fr) minmax(0,1.24fr) minmax(0,1.4fr) 32px;gap:4px}
+      .contract-item-fields input{padding:7px 3px}
+    }
     .helper{font-size:12px;color:var(--sub);margin-top:8px;line-height:1.5}
     .bulk-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
     .bulk-allowance-switches{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff}
@@ -6288,6 +6299,15 @@
     updateSiteContractTotal();
   }
 
+  // 請負内訳：桁数に応じて数値欄だけを縮小し、金額の末尾が隠れないようにする。
+  function fitContractItemDigits(input){
+    if(!input) return;
+    const digits = String(input.value||"").replace(/[^0-9]/g, "").length;
+    input.classList.toggle("contract-digits-medium", digits >= 6 && digits < 8);
+    input.classList.toggle("contract-digits-long", digits >= 8);
+    input.title = input.value === "" ? "" : String(input.value);
+  }
+
   function updateSiteContractTotal(){
     const rows = [...document.querySelectorAll("#siteContractItemsList .contract-item-row")];
     const amount = $("siteRevenue");
@@ -6298,7 +6318,11 @@
         const quantity = row.querySelector(".contract-item-quantity").value;
         const price = row.querySelector(".contract-item-price").value;
         const lineAmount = quantity !== "" && price !== "" ? Math.round(Number(quantity)*Number(price)) : null;
-        row.querySelector(".contract-item-amount").value = lineAmount === null ? "" : lineAmount;
+        const amountInput = row.querySelector(".contract-item-amount");
+        amountInput.value = lineAmount === null ? "" : lineAmount;
+        fitContractItemDigits(row.querySelector(".contract-item-quantity"));
+        fitContractItemDigits(row.querySelector(".contract-item-price"));
+        fitContractItemDigits(amountInput);
         return sum + (Number.isFinite(lineAmount) ? lineAmount : 0);
       },0);
     }
