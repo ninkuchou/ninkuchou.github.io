@@ -1830,6 +1830,14 @@
       gap:10px;
       margin-bottom:8px;
     }
+    /* 日別詳細の見出し右側に、金額を目立たせずコンパクトに表示 */
+    .day-detail-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px}
+    .day-detail-heading h2{margin:0;flex:0 0 auto}
+    /* 売上・粗利は見出し右横に枠なし1行で控えめに表示 */
+    .day-financial-inline{display:flex;flex-direction:row;align-items:center;justify-content:flex-end;gap:7px;min-width:0;max-width:calc(100% - 80px);padding:0;font-size:clamp(9px,2.4vw,11px);line-height:1.2;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}
+    .day-financial-inline .day-financial-line{white-space:nowrap;text-align:right}
+    .day-financial-inline b{font-weight:600;color:var(--text);margin-left:2px}
+    .day-financial-inline b.negative{color:#dc2626}
     .day-delete-all-btn{
       appearance:none;
       -webkit-appearance:none;
@@ -4988,7 +4996,7 @@
         </div>
 
         <div class="card" id="dayDetailCard">
-          <h2>日別詳細</h2>
+          <div class="day-detail-heading"><h2>日別詳細</h2><div id="dayFinancialInline" class="day-financial-inline" aria-live="polite"></div></div>
           <div id="dayDetail" class="empty">カレンダーの日付を押してください。</div>
         </div>
       </div>
@@ -6107,6 +6115,7 @@
           summaryCompanyDetailId = "";
           $("dayDetail").className = "empty";
           $("dayDetail").textContent = "カレンダーの日付を押してください。";
+    if($("dayFinancialInline")) $("dayFinancialInline").textContent = "";
         }
         renderSummary();
       }
@@ -6847,6 +6856,7 @@
     $("summaryMonth").value = `${next.getFullYear()}-${String(next.getMonth()+1).padStart(2,"0")}`;
     $("dayDetail").className = "empty";
     $("dayDetail").textContent = "カレンダーの日付を押してください。";
+    if($("dayFinancialInline")) $("dayFinancialInline").textContent = "";
     renderSummary();
   }
   $("summaryCalendarPrevMonth").addEventListener("click",()=>shiftSummaryCalendarMonth(-1));
@@ -8463,6 +8473,7 @@
     if(detail){
       detail.className = "empty";
       detail.innerHTML = `${date} の入力はありません。`;
+      if($("dayFinancialInline")) $("dayFinancialInline").textContent = "";
     }
 
     alert(`${date} の入力をまとめて削除しました${releasedNumbers.length ? `\n未発行の請求書番号を解放しました：${releasedNumbers.join("、")}` : ""}`);
@@ -8484,6 +8495,7 @@ function showDayDetail(date){
     if(!entries.length && !daySiteExpenses.length){
       detail.className = "empty";
       detail.innerHTML = `${date} の入力はありません。`;
+      if($("dayFinancialInline")) $("dayFinancialInline").textContent = "";
       return;
     }
 
@@ -8535,6 +8547,28 @@ function showDayDetail(date){
         ${expensesHtml}
       </div>`;
     }).join("");
+
+    // 日別は常用の売上だけを日付へ紐づけられる。
+    // 請負金額は現場全体で計上しており日別の売上配分がないため、推測で割り振らない。
+    const hasContractSite = siteIds.some(id => (siteById(id)?.contractType || "常用") === "請負");
+    const dayCommonEntries = entries.filter(e => (siteById(e.siteId)?.contractType || "常用") !== "請負");
+    const dayCommonExpenses = daySiteExpenses.filter(x => (siteById(x.siteId)?.contractType || "常用") !== "請負");
+    const dayRevenue = dayCommonEntries.reduce((sum,e) => sum + workerEntryRevenue(e), 0)
+      + dayCommonExpenses.reduce((sum,x) => {
+        const site = siteById(x.siteId);
+        return sum + (x.billable === false || isSelfCompanyClientId(site?.clientId) ? 0 : Number(x.amount || 0));
+      }, 0);
+    const dayLabor = dayCommonEntries.reduce((sum,e) => sum + workerEntryCost(e), 0);
+    const dayExpenses = dayCommonExpenses.reduce((sum,x) => sum + Number(x.amount || 0), 0);
+    const dayGross = dayRevenue - dayLabor - dayExpenses;
+    const onlyContract = hasContractSite && !dayCommonEntries.length && !dayCommonExpenses.length;
+    const dayFinancialsInline = $("dayFinancialInline");
+    if(dayFinancialsInline){
+      dayFinancialsInline.title = hasContractSite ? "請負分は含みません（常用分のみ）" : "";
+      dayFinancialsInline.innerHTML = showingLaborDetail ? "" : `
+        <span class="day-financial-line">売上${hasContractSite ? "(常用)" : ""}<b>${onlyContract ? "—" : yen(dayRevenue)}</b></span>
+        <span class="day-financial-line">粗利<b class="${dayGross < 0 ? "negative" : ""}">${onlyContract ? "—" : yen(dayGross)}</b></span>`;
+    }
 
     detail.className = "list";
     detail.innerHTML = `
@@ -8857,6 +8891,7 @@ function showDayDetail(date){
     summaryCompanyDetailId = "";
     $("dayDetail").className = "empty";
     $("dayDetail").textContent = "カレンダーの日付を押してください。";
+    if($("dayFinancialInline")) $("dayFinancialInline").textContent = "";
     renderSummary();
     requestAnimationFrame(()=>$("summaryCalendarCard").scrollIntoView({behavior:"smooth",block:"start"}));
   });
@@ -8868,6 +8903,7 @@ function showDayDetail(date){
     summaryWorkerDetailId = "";
     $("dayDetail").className = "empty";
     $("dayDetail").textContent = "カレンダーの日付を押してください。";
+    if($("dayFinancialInline")) $("dayFinancialInline").textContent = "";
     renderSummary();
     requestAnimationFrame(()=>$("summaryCalendarCard").scrollIntoView({behavior:"smooth",block:"start"}));
   });
@@ -8877,6 +8913,7 @@ function showDayDetail(date){
     summaryCompanyDetailId = "";
     $("dayDetail").className = "empty";
     $("dayDetail").textContent = "カレンダーの日付を押してください。";
+    if($("dayFinancialInline")) $("dayFinancialInline").textContent = "";
     renderSummary();
   });
 
@@ -9976,30 +10013,16 @@ function getContractBillingIncluded(siteId, month){
         x=>x.taxType==="included"
       );
 
-      const dailyExpenseMap = {};
-      siteExpenseItems.forEach(x=>{
-        if(!dailyExpenseMap[x.date]){
-          dailyExpenseMap[x.date] = {
-            amount:0,
-            hasTaxIncluded:false,
-            memos:[]
-          };
-        }
-        dailyExpenseMap[x.date].amount += expensePretaxAmount(x, taxRate);
-        if(x.taxType==="included") dailyExpenseMap[x.date].hasTaxIncluded = true;
-        const memo = String(x.memo || "").trim();
-        if(memo && !dailyExpenseMap[x.date].memos.includes(memo)){
-          dailyExpenseMap[x.date].memos.push(memo);
-        }
-      });
-      const dailyExpenses = Object.entries(dailyExpenseMap)
-        .sort((a,b)=>a[0].localeCompare(b[0]))
-        .map(([date,v])=>({
-          date,
-          amount:v.amount,
-          hasTaxIncluded:v.hasTaxIncluded,
-          memo:v.memos.join(" / ")
-        }));
+      // 請求書の現場経費は同じ現場・同じ日付でも合算せず、
+      // 登録した経費1件につき明細を1行表示する。
+      const dailyExpenses = siteExpenseItems
+        .map(x=>({
+          date:x.date,
+          amount:expensePretaxAmount(x, taxRate),
+          hasTaxIncluded:x.taxType === "included",
+          memo:String(x.memo || "").trim()
+        }))
+        .sort((a,b)=>a.date.localeCompare(b.date));
 
       const contractType = site.contractType || "常用";
 
@@ -10121,8 +10144,15 @@ function getContractBillingIncluded(siteId, month){
   }
 
   function safeInvoicePdfName(){
-    const number = String($("invoiceNumber")?.value || "").trim();
-    return `請求書${number ? `_${number}` : ""}.pdf`.replace(/[\\/:*?"<>|]/g, "_");
+    const clientId = $("invoiceClient")?.value || "";
+    const client = clientId ? clientById(clientId) : null;
+    const clientName = String(client?.name || "元請け会社")
+      .trim().replace(/(?:御中|様)\s*$/, "").trim();
+    const monthValue = String($("invoiceMonth")?.value || monthLocal());
+    const invoiceMonth = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(monthValue)
+      ? monthValue : monthLocal();
+    return `${clientName}御中 ${invoiceMonth} ご請求書.pdf`
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_");
   }
 
   function invoicePdfAscii(text){
