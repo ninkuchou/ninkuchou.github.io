@@ -1919,6 +1919,32 @@
   }
   .auth-message.error{ color:#b91c1c; }
   .auth-message.success{ color:#15803d; }
+  .auth-signup-intro{
+    margin:0 0 14px;
+    text-align:center;
+  }
+  .auth-signup-heading{
+    font-size:17px;
+    font-weight:800;
+    color:#0f172a;
+    margin-bottom:5px;
+  }
+  .auth-signup-description{
+    font-size:12px;
+    line-height:1.6;
+    color:#64748b;
+  }
+  .auth-signup-field-note{
+    font-size:11px;
+    color:#64748b;
+    margin:5px 0 10px;
+  }
+  .auth-signup-card-note{
+    margin-top:7px;
+    font-size:11px;
+    color:#64748b;
+    text-align:center;
+  }
   .auth-note{
     margin-top:10px;
     font-size:11px;
@@ -4574,9 +4600,15 @@
         <button id="authSignupTab" class="auth-tab" type="button">新規登録</button>
       </div>
 
+      <div id="authSignupIntro" class="auth-signup-intro" style="display:none">
+        <div class="auth-signup-heading">1ヶ月無料ではじめる</div>
+        <div class="auth-signup-description">メールアドレス登録だけでOK。無料期間中に解約すれば料金はかかりません</div>
+      </div>
+
       <div id="authSignupCompanyWrap" style="display:none">
-        <label>会社名</label>
-        <input id="authCompanyName" type="text" autocomplete="organization" placeholder="例：株式会社○○">
+        <label>会社名・屋号</label>
+        <input id="authCompanyName" type="text" autocomplete="organization" placeholder="例：○○工務店／屋号がなければお名前">
+        <div class="auth-signup-field-note">屋号・個人名でもOKです</div>
       </div>
 
       <div id="passkeyLoginWrap">
@@ -4600,6 +4632,7 @@
       <p id="captchaStatus" class="captcha-status" role="status" aria-live="polite">セキュリティ認証中です…</p>
       <button id="captchaRetryBtn" class="captcha-retry" type="button" style="display:none">セキュリティ認証をやり直す</button>
       <button id="authSubmitBtn" class="btn auth-submit" type="button" disabled>ログイン</button>
+      <div id="authSignupCardNote" class="auth-signup-card-note" style="display:none">クレジットカード登録は不要です</div>
       <button id="authForgotBtn" class="auth-forgot-btn" type="button">パスワードを忘れた方</button>
       <div id="authMessage" class="auth-message"></div>
       <div class="auth-note">データはログインした会社ごとに分けて保存されます。</div>
@@ -13169,6 +13202,8 @@ function getContractBillingIncluded(siteId, month){
     $("authLoginTab").classList.toggle("active", !signup);
     $("authSignupTab").classList.toggle("active", signup);
     $("authSignupCompanyWrap").style.display = signup ? "block" : "none";
+    $("authSignupIntro").style.display = signup ? "block" : "none";
+    $("authSignupCardNote").style.display = signup ? "block" : "none";
     $("authSubmitBtn").textContent = signup ? "無料で新規登録" : "ログイン";
     if(!turnstileToken && !captchaLoadStarted) beginCaptchaCheck();
     updateCaptchaActions();
@@ -13619,7 +13654,7 @@ function getContractBillingIncluded(siteId, month){
       return;
     }
     if(mode === "signup" && !companyName){
-      message.textContent = "会社名を入力してください";
+      message.textContent = "会社名・屋号（またはお名前）を入力してください";
       message.className = "auth-message error";
       return;
     }
@@ -13695,7 +13730,8 @@ function getContractBillingIncluded(siteId, month){
   }
 
   async function initSupabaseAuth(){
-    setAuthMode("login");
+    const requestedAuthTab = new URLSearchParams(window.location.search).get("tab");
+    setAuthMode(requestedAuthTab === "signup" ? "signup" : "login");
     showAuthPanel("normal");
 
     if($("passkeyLoginBtn") && !window.PublicKeyCredential){
