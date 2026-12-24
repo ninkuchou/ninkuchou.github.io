@@ -10599,7 +10599,9 @@ function getContractBillingIncluded(siteId, month){
     title.textContent = "請求書PDFができました";
     title.style.cssText = "font-size:20px;font-weight:800;color:#0f172a;margin-bottom:8px";
     const note = document.createElement("div");
-    note.textContent = "共有画面を開き、『プリント』または『ファイルに保存』を選んでください。";
+    note.textContent = `保存ファイル名：${fileName}\n「PDFを保存」から保存すると指定の名前になります。プレビュー画面からの保存は端末によって「unknown」になることがあります。`;
+    note.style.whiteSpace = "pre-line";
+    note.style.overflowWrap = "anywhere";
     note.style.cssText = "font-size:14px;line-height:1.7;color:#475569;margin-bottom:18px";
 
     const sharePdf = async ()=>{
@@ -10615,10 +10617,36 @@ function getContractBillingIncluded(siteId, month){
       link.remove();
     };
 
+    // blob: のPDFをSafariのプレビューから保存すると unknown とされる場合がある。
+    // iOSでは名前付きFileの共有を優先し、その他は download 属性付きで直接保存する。
+    const downloadNamedPdf = async ()=>{
+      if(isIOSDevice() && navigator.share && (!navigator.canShare || navigator.canShare({files:[pdfFile]}))){
+        await navigator.share({files:[pdfFile], title:fileName});
+        return;
+      }
+      const url = URL.createObjectURL(pdfFile);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 60000);
+    };
+
+    const downloadButton = document.createElement("button");
+    downloadButton.type = "button";
+    downloadButton.textContent = "PDFを保存（ファイル名付き）";
+    downloadButton.style.cssText = "display:block;width:100%;border:0;border-radius:12px;padding:14px 18px;background:#2563eb;color:#fff;font-size:16px;font-weight:800";
+    downloadButton.addEventListener("click", async ()=>{
+      try{ await downloadNamedPdf(); }
+      catch(error){ if(error?.name !== "AbortError") alert(`PDFを保存できませんでした\n${error?.message || error}`); }
+    });
+
     const shareButton = document.createElement("button");
     shareButton.type = "button";
-    shareButton.textContent = "共有画面を開く（印刷・保存）";
-    shareButton.style.cssText = "display:block;width:100%;border:0;border-radius:12px;padding:14px 18px;background:#2563eb;color:#fff;font-size:16px;font-weight:800";
+    shareButton.textContent = "共有・印刷";
+    shareButton.style.cssText = "display:block;width:100%;border:1px solid #cbd5e1;border-radius:12px;padding:12px 18px;background:#f8fafc;color:#0f172a;font-size:15px;font-weight:700;margin-top:10px";
     shareButton.addEventListener("click", async ()=>{
       try{
         await sharePdf();
@@ -10640,7 +10668,7 @@ function getContractBillingIncluded(siteId, month){
     closeButton.style.cssText = "margin-top:18px;border:0;background:transparent;color:#64748b;font-size:14px;text-decoration:underline";
     closeButton.addEventListener("click", closeInvoicePdfActions);
 
-    card.append(title, note, shareButton, openLink, closeButton);
+    card.append(title, note, downloadButton, shareButton, openLink, closeButton);
     overlay.appendChild(card);
     document.body.appendChild(overlay);
   }
@@ -11571,12 +11599,10 @@ function getContractBillingIncluded(siteId, month){
   $("makeInvoiceBtn").addEventListener("click", renderInvoice);
   $("printInvoiceBtn").addEventListener("click", async ()=>{
     renderInvoice();
-    if(isIOSDevice()){
-      await new Promise(resolve=>setTimeout(resolve, 100));
-      await createAndOpenInvoicePdf();
-      return;
-    }
-    setTimeout(()=>window.print(), 50);
+    await new Promise(resolve=>setTimeout(resolve, 100));
+    // ブラウザーの印刷ダイアログ経由ではファイル名を制御できないため、
+    // iPhone・PCとも名前付きPDFとして出力する。
+    await createAndOpenInvoicePdf();
   });
   $("invoiceMonth").addEventListener("change", ()=>{
     updateInvoicePeriodHint();
